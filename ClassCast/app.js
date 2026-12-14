@@ -708,9 +708,16 @@ window.openClassroomImport = async function() {
     const select = document.getElementById('classroomCourseSelect');
     statusTxt.innerText = "Fetching Google Classrooms...";
     try {
-        const res = await fetch('https://classroom.googleapis.com/v1/courses?courseStates=ACTIVE', { headers: { Authorization: `Bearer ${googleProviderToken}` } });
-        const data = await res.json();
-        if (data.error) throw new Error(data.error.message);
+        // Courses are paged too; gather every page
+        let allCourses = []; let pageToken = '';
+        do {
+            const res = await fetch(`https://classroom.googleapis.com/v1/courses?courseStates=ACTIVE&pageSize=100${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`, { headers: { Authorization: `Bearer ${googleProviderToken}` } });
+            const page = await res.json();
+            if (page.error) throw new Error(page.error.message);
+            allCourses = allCourses.concat(page.courses || []);
+            pageToken = page.nextPageToken || '';
+        } while (pageToken);
+        const data = { courses: allCourses };
         select.innerHTML = '<option value="">-- Choose a Google Classroom --</option>';
         if (data.courses && data.courses.length > 0) {
             data.courses.forEach(c => select.innerHTML += `<option value="${c.id}">${c.name} ${c.section ? `(${c.section})` : ''}</option>`);
@@ -726,9 +733,15 @@ window.importSelectedClassroom = async function() {
     if (!courseId) return alert("Select a course.");
     try {
         statusTxt.innerText = `Syncing roster for ${courseName}...`;
-        const res = await fetch(`https://classroom.googleapis.com/v1/courses/${courseId}/students`, { headers: { Authorization: `Bearer ${googleProviderToken}` } });
-        const data = await res.json();
-        const students = data.students || [];
+        // Google returns students in pages (30 by default), so keep fetching until there are no more pages
+        let students = []; let pageToken = '';
+        do {
+            const res = await fetch(`https://classroom.googleapis.com/v1/courses/${courseId}/students?pageSize=100${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`, { headers: { Authorization: `Bearer ${googleProviderToken}` } });
+            const data = await res.json();
+            if (data.error) throw new Error(data.error.message);
+            students = students.concat(data.students || []);
+            pageToken = data.nextPageToken || '';
+        } while (pageToken);
         if (students.length === 0) return statusTxt.innerText = "No students found.";
 
         const { data: existingClass } = await sb.from('classcast_classes').select('*').eq('class_name', courseName).single();
