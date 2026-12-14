@@ -404,6 +404,13 @@ window.editAssignment = async function(id) {
             currentSkipZones = [];
         }
     }
+    // Drop duplicate zones saved by the old bug (same start and end)
+    const seenZones = new Set();
+    currentSkipZones = currentSkipZones.filter(z => {
+        const key = Math.round(z.start) + '-' + Math.round(z.end);
+        if (seenZones.has(key)) return false;
+        seenZones.add(key); delete z.regionId; return true;
+    });
     renderSkipZones(); // Display the loaded skip zones
 
     // FEATURE 4: Load dates when editing
@@ -2364,7 +2371,11 @@ window.addSkipZone = function() {
         return;
     }
 
-    currentSkipZones.push({ start: startSec, end: endSec, label: `${startStr} - ${endStr}` });
+    if (currentSkipZones.some(z => Math.round(z.start) === startSec && Math.round(z.end) === endSec)) {
+        alert("That skip zone is already in the list.");
+        return;
+    }
+    currentSkipZones.push({ start: startSec, end: endSec, label: `${formatTime(startSec)} - ${formatTime(endSec)}` });
     document.getElementById('skipStart').value = '';
     document.getElementById('skipEnd').value = '';
     renderSkipZones();
@@ -2734,6 +2745,7 @@ async function initializeWaveform(audioUrl, sourceType) {
     
     regionsPlugin.on('region-created', (region) => {
         if (String(region.id).startsWith('qmark-')) return;
+        if (_redrawingRegions) return; // a redraw of an existing zone, not a new one
         const exists = currentSkipZones.find(z => z.regionId === region.id);
         if (!exists) {
             currentSkipZones.push({
@@ -2758,8 +2770,12 @@ async function initializeWaveform(audioUrl, sourceType) {
     });
 }
 
+let _redrawingRegions = false; // true while we redraw saved zones, so they aren't re-added as new ones
+
 function loadExistingRegions() {
     if (!regionsPlugin || !wavesurfer) return;
+    _redrawingRegions = true;
+    try {
     regionsPlugin.clearRegions();
     
     currentSkipZones.forEach((zone) => {
@@ -2776,6 +2792,7 @@ function loadExistingRegions() {
             zone.regionId = region.id; 
         }
     });
+    } finally { _redrawingRegions = false; }
     renderQuestionMarkers();
 }
 
