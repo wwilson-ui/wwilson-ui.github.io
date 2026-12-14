@@ -410,7 +410,10 @@ window.editAssignment = async function(id) {
     document.getElementById('newAssignOpenDate').value = assignData.open_date ? assignData.open_date.slice(0, 16) : '';
     document.getElementById('newAssignCloseDate').value = assignData.close_date ? assignData.close_date.slice(0, 16) : '';
 
-    document.getElementById('publishBtn').innerText = 'Update Assignment';
+    const editStatus = assignData.status || 'published';
+    document.getElementById('publishBtn').innerText = editStatus === 'published' ? 'Update Assignment' : 'Publish Assignment';
+    const draftBtn = document.getElementById('saveDraftBtn');
+    if (draftBtn) draftBtn.innerText = editStatus === 'published' ? '💾 Unpublish to Draft' : '💾 Save Draft';
     document.getElementById('cancelEditBtn').classList.remove('hidden');
     window.scrollTo({ top: 0, behavior: 'smooth' });
 };
@@ -418,6 +421,7 @@ window.editAssignment = async function(id) {
 window.cancelEdit = function() {
     editingAssignmentId = null;
     document.getElementById('publishBtn').innerText = 'Publish Assignment';
+    if (document.getElementById('saveDraftBtn')) document.getElementById('saveDraftBtn').innerText = '💾 Save as Draft';
     document.getElementById('cancelEditBtn').classList.add('hidden');
     document.getElementById('newAssignTitle').value = '';
     
@@ -441,8 +445,9 @@ window.cancelEdit = function() {
     toggleAudioSourceUI();
 };
 
-window.saveNewAssignment = async function() {
-    const publishBtn = document.getElementById('publishBtn');
+window.saveNewAssignment = async function(asDraft = false) {
+    const publishBtn = document.getElementById(asDraft ? 'saveDraftBtn' : 'publishBtn');
+    const publishBtnLabel = publishBtn.innerText;
     const title = document.getElementById('newAssignTitle').value;
     const transcript = document.getElementById('newAssignTranscript').value;
     const sourceType = document.querySelector('input[name="audioSourceType"]:checked').value;
@@ -450,7 +455,8 @@ window.saveNewAssignment = async function() {
     const selectedClasses = Array.from(document.querySelectorAll('.class-checkbox:checked')).map(cb => cb.value);
     const selectedStudents = Array.from(document.querySelectorAll('.student-checkbox:checked')).map(cb => cb.value);
     
-    if(!title || selectedClasses.length === 0) return alert("Title and at least one Target Class are required.");
+    if (!title) return alert("A title is required.");
+    if (!asDraft && selectedClasses.length === 0) return alert("Pick at least one Target Class to publish. (Use Save as Draft to save without classes.)");
 
     const linkRows = document.querySelectorAll('.link-row-item');
     const finalLinks = [];
@@ -462,7 +468,7 @@ window.saveNewAssignment = async function() {
 
     let finalAudioUrl = '';
     try {
-        publishBtn.disabled = true; publishBtn.innerText = 'Publishing...';
+        publishBtn.disabled = true; publishBtn.innerText = asDraft ? 'Saving draft...' : 'Publishing...';
 
         if (sourceType === 'upload') {
             const file = document.getElementById('newAssignAudioFile').files[0];
@@ -522,15 +528,19 @@ window.saveNewAssignment = async function() {
             skip_zones: currentSkipZones,
             open_date: document.getElementById('newAssignOpenDate').value || null,
             close_date: document.getElementById('newAssignCloseDate').value || null,
-            is_manually_closed: false
+            is_manually_closed: false,
+            status: asDraft ? 'draft' : 'published'
         };
 
         if (editingAssignmentId) {
-            await sb.from('classcast_assignments').update(assignPayload).eq('id', editingAssignmentId);
+            const { error: updErr } = await sb.from('classcast_assignments').update(assignPayload).eq('id', editingAssignmentId);
+            if (updErr) throw new Error("Could not save assignment: " + updErr.message);
             newId = editingAssignmentId;
-            await sb.from('classcast_questions').delete().eq('assignment_id', newId);
+            const { error: delErr } = await sb.from('classcast_questions').delete().eq('assignment_id', newId);
+            if (delErr) throw new Error("Could not update questions: " + delErr.message);
         } else {
-            const { data: assignData } = await sb.from('classcast_assignments').insert([assignPayload]).select();
+            const { data: assignData, error: insErr } = await sb.from('classcast_assignments').insert([{ ...assignPayload, teacher_email: userPerms.email }]).select();
+            if (insErr || !assignData || !assignData[0]) throw new Error("Could not save assignment: " + (insErr ? insErr.message : 'no row returned'));
             newId = assignData[0].id;
         }
 
@@ -555,12 +565,58 @@ window.saveNewAssignment = async function() {
             }
         });
 
-        if(questionsToInsert.length > 0) await sb.from('classcast_questions').insert(questionsToInsert);
-        alert("Assignment saved!"); cancelEdit(); loadTeacherAssignments();
+        if (questionsToInsert.length > 0) {
+            const { error: qErr } = await sb.from('classcast_questions').insert(questionsToInsert);
+            if (qErr) throw new Error("Assignment saved, but the questions did not: " + qErr.message);
+        }
+        alert(asDraft ? "Draft saved! Students can't see it until you publish." : "Assignment published!"); cancelEdit(); loadTeacherAssignments();
         currentSkipZones = []; renderSkipZones(); // Add this line to clear the cuts
 
     } catch (error) { alert("Error: " + error.message); } 
-    finally { publishBtn.disabled = false; publishBtn.innerText = 'Publish Assignment'; }
+    finally { publishBtn.disabled = false; publishBtn.innerText = publishBtnLabel; }
+};
+
+// ================= DRAFTS & LIBRARY =================
+window.setAssignmentStatus = async function(id, status) {
+    const msgs = { library: "Move this assignment to the Library? Students will no longer see it. Their scores stay saved.", draft: "Move this assignment back to Drafts? Students will no longer see it.", published: "Publish this assignment to its classes now?" };
+    if (msgs[status] && !confirm(msgs[status])) return;
+    const { error } = await sb.from('classcast_assignments').update({ status }).eq('id', id);
+    if (error) return alert("Could not update: " + error.message);
+    loadTeacherAssignments();
+};
+
+// Copies an assignment and its questions into a brand-new draft (no classes, dates, students or scores)
+window.copyAssignment = async function(id) {
+    try {
+        const { data: src, error } = await sb.from('classcast_assignments').select('*').eq('id', id).single();
+        if (error || !src) throw new Error(error ? error.message : 'Assignment not found');
+        const { data: qs, error: qReadErr } = await sb.from('classcast_questions').select('*').eq('assignment_id', id);
+        if (qReadErr) throw new Error(qReadErr.message);
+
+        const copy = { ...src };
+        ['id', 'created_at'].forEach(k => delete copy[k]);
+        copy.teacher_email = userPerms.email;
+        Object.assign(copy, {
+            title: src.title + ' (copy)',
+            target_class: '[]', target_students: '[]',
+            open_date: null, close_date: null,
+            is_manually_closed: false,
+            subspark_url: '',
+            status: 'draft'
+        });
+        const { data: inserted, error: insErr } = await sb.from('classcast_assignments').insert([copy]).select();
+        if (insErr) throw new Error(insErr.message);
+        const newId = inserted[0].id;
+
+        if (qs && qs.length) {
+            const newQs = qs.map(q => { const c = { ...q }; delete c.id; c.assignment_id = newId; return c; });
+            const { error: qErr } = await sb.from('classcast_questions').insert(newQs);
+            if (qErr) throw new Error("Copied the assignment, but not its questions: " + qErr.message);
+        }
+        await loadTeacherAssignments();
+        editAssignment(newId);
+        alert("Copied as a new draft. Pick this year's classes and dates, then Publish.");
+    } catch (e) { alert("Copy failed: " + e.message); }
 };
 
 async function loadTeacherAssignments() {
@@ -591,10 +647,16 @@ async function loadTeacherAssignments() {
     const selectedClass = document.getElementById('filterClassSelect') ? document.getElementById('filterClassSelect').value : 'ALL';
 
     // Apply Filters
+    const statusFilterEl = document.getElementById('filterStatusSelect');
+    const selectedStatus = statusFilterEl ? statusFilterEl.value : 'ACTIVE';
     let filteredData = data.filter(a => {
+        const st = a.status || 'published';
+        let statusMatch = selectedStatus === 'ALL'
+            || (selectedStatus === 'ACTIVE' && (st === 'published' || st === 'draft'))
+            || st === selectedStatus;
         let folderMatch = selectedFolder === 'ALL' || (a.folder_name || 'General') === selectedFolder;
         let classMatch = selectedClass === 'ALL' || (a.target_class && a.target_class.includes(selectedClass));
-        return folderMatch && classMatch;
+        return statusMatch && folderMatch && classMatch;
     });
 
     if (filteredData.length === 0) { 
@@ -605,25 +667,39 @@ async function loadTeacherAssignments() {
     tbody.innerHTML = filteredData.map(a => {
         const isClosed = a.is_manually_closed || false;
         const isOpen = !isClosed;
+        const st = a.status || 'published';
+        const statusBadge = st === 'draft'
+            ? '<span style="font-size:0.75rem; background:#fff3cd; color:#7a5d00; padding:2px 6px; border-radius:4px; margin-left:6px;">📝 Draft</span>'
+            : st === 'library'
+            ? '<span style="font-size:0.75rem; background:#e3f2fd; color:#0d47a1; padding:2px 6px; border-radius:4px; margin-left:6px;">📚 Library</span>'
+            : '';
+        const toggleHtml = st === 'published' ? `
+                    <label class="toggle-switch" style="margin: 0;">
+                        <input type="checkbox" ${isOpen ? 'checked' : ''} onchange="toggleAssignmentStatus('${a.id}', this.checked)">
+                        <span class="toggle-slider"></span>
+                        <span class="toggle-label" style="color: ${isOpen ? '#4caf50' : '#d32f2f'};">${isOpen ? 'Open' : 'Closed'}</span>
+                    </label>` : '';
+        const statusBtns = (st === 'published'
+                ? `<button onclick="setAssignmentStatus('${a.id}','library')" class="action-btn" style="background:#1565c0; padding: 6px 10px; font-size: 0.85rem;" title="Hide from students and keep for next year">📚 To Library</button>`
+                : st === 'draft'
+                ? `<button onclick="setAssignmentStatus('${a.id}','library')" class="action-btn" style="background:#1565c0; padding: 6px 10px; font-size: 0.85rem;">📚 To Library</button>`
+                : '')
+            + `<button onclick="copyAssignment('${a.id}')" class="action-btn" style="background:#6a1b9a; padding: 6px 10px; font-size: 0.85rem;" title="Make a new draft copy with the same audio and questions">📋 Copy</button>`;
         
         return `
         <tr>
             <td>
                 <span style="font-size: 0.8rem; background: #eee; padding: 2px 6px; border-radius: 4px;">📁 ${escapeHTML(a.folder_name || 'General')}</span><br>
-                <strong style="font-size: 1.05rem;">${escapeHTML(a.title)}</strong><br>
+                <strong style="font-size: 1.05rem;">${escapeHTML(a.title)}</strong>${statusBadge}<br>
                 <span style="font-size: 0.85rem; color: #666;">Created: ${new Date(a.created_at).toLocaleDateString()}</span>
             </td>
             <td>${escapeHTML(a.target_class || 'All Classes')}</td>
             <td>
                 <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
-                    <label class="toggle-switch" style="margin: 0;">
-                        <input type="checkbox" ${isOpen ? 'checked' : ''} onchange="toggleAssignmentStatus('${a.id}', this.checked)">
-                        <span class="toggle-slider"></span>
-                        <span class="toggle-label" style="color: ${isOpen ? '#4caf50' : '#d32f2f'};">${isOpen ? 'Open' : 'Closed'}</span>
-                    </label>
-                    
+                    ${toggleHtml}
                     <button onclick="viewAssignmentProgress('${a.id}')" class="action-btn" style="background: #2e7d32; padding: 6px 10px; font-size: 0.85rem;">📊 Scores</button>
                     <button onclick="editAssignment('${a.id}')" class="action-btn" style="background: #f57c00; padding: 6px 10px; font-size: 0.85rem;">✏️ Edit</button>
+                    ${statusBtns}
                     <button onclick="deleteAssignment('${a.id}')" class="danger-btn" style="padding: 6px 10px; font-size: 0.85rem;">🗑️</button>
                 </div>
             </td>
@@ -1494,6 +1570,8 @@ window.loadStudentAssignments = async function() {
                 const ts = JSON.parse(d.target_students || '[]');
                 if (ts.length > 0 && currentUser && !ts.includes(currentUser.email)) isTarget = false; 
             } catch (e) {}
+
+            if ((d.status || 'published') !== 'published') isTarget = false;
 
             if (isTarget) {
                 // FEATURE 4: Check if assignment is available
@@ -2537,8 +2615,23 @@ async function initializeWaveform(audioUrl, sourceType) {
     regionsPlugin = wavesurfer.registerPlugin(WaveSurfer.Regions.create());
     
     // --- SMART HANDLES ENABLED ---
-    regionsPlugin.enableDragSelection({
-        color: 'rgba(244, 67, 54, 0.3)'
+    window._enableSkipDrag = () => {
+        if (window._dragSelUnsub || !regionsPlugin) return;
+        window._dragSelUnsub = regionsPlugin.enableDragSelection({ color: 'rgba(244, 67, 54, 0.3)' });
+    };
+    window._disableSkipDrag = () => {
+        if (window._dragSelUnsub) { try { window._dragSelUnsub(); } catch (e) {} }
+        window._dragSelUnsub = null;
+    };
+    window._dragSelUnsub = null;
+    if (waveformClickMode === 'question') window._disableSkipDrag(); else window._enableSkipDrag();
+
+    // Question placement: wavesurfer reports where you clicked as a fraction of the WHOLE track (works when zoomed/scrolled)
+    wavesurfer.on('click', (relativeX) => {
+        if (waveformClickMode !== 'question') return;
+        const duration = wavesurfer.getDuration();
+        if (!duration) return;
+        handleWaveformQuestionClick(Math.max(0, Math.floor(relativeX * duration)));
     });
     
     wavesurfer.on('error', (error) => { console.error('WaveSurfer error:', error); throw error; });
@@ -2614,18 +2707,18 @@ async function initializeWaveform(audioUrl, sourceType) {
     
 
     
-    wavesurfer.on('decode', () => {
+    const onWaveformReady = () => {
         const duration = wavesurfer.getDuration();
         document.getElementById('waveformTime').innerText = `0:00 / ${formatTime(duration)}`;
-        loadExistingRegions(); // Load any previously saved cuts
+        loadExistingRegions(); // Load any previously saved cuts (also redraws question markers)
         
         // Reset zoom slider when new audio loads
         const zoomSlider = document.getElementById('waveZoom');
         if (zoomSlider) zoomSlider.value = 10;
-        
-        // Setup click handler for visual question placement
-        setupWaveformClickHandler();
-    });
+    };
+    wavesurfer.on('decode', onWaveformReady);
+    // load() above is awaited, so decoding has usually already finished before 'decode' is attached
+    if (wavesurfer.getDuration() > 0) onWaveformReady();
     
     // --- FEATURE 2: PREVIEW SKIP ZONES ---
     wavesurfer.on('timeupdate', (currentTime) => {
@@ -2640,6 +2733,7 @@ async function initializeWaveform(audioUrl, sourceType) {
     });
     
     regionsPlugin.on('region-created', (region) => {
+        if (String(region.id).startsWith('qmark-')) return;
         const exists = currentSkipZones.find(z => z.regionId === region.id);
         if (!exists) {
             currentSkipZones.push({
@@ -2653,6 +2747,7 @@ async function initializeWaveform(audioUrl, sourceType) {
     });
 
     regionsPlugin.on('region-updated', (region) => {
+        if (String(region.id).startsWith('qmark-')) return;
         const index = currentSkipZones.findIndex(z => z.regionId === region.id);
         if (index !== -1) {
             currentSkipZones[index].start = region.start;
@@ -2681,6 +2776,7 @@ function loadExistingRegions() {
             zone.regionId = region.id; 
         }
     });
+    renderQuestionMarkers();
 }
 
 window.addSkipZoneVisual = function() {
@@ -2891,11 +2987,13 @@ window.setWaveformMode = function(mode) {
     const questionSelector = document.getElementById('questionTypeSelector');
     
     if (mode === 'question') {
+        if (window._disableSkipDrag) window._disableSkipDrag();
         questionSelector.style.display = 'block';
         // Change waveform cursor
         const waveformEl = document.getElementById('waveform');
         if (waveformEl) waveformEl.style.cursor = 'pointer';
     } else {
+        if (window._enableSkipDrag) window._enableSkipDrag();
         questionSelector.style.display = 'none';
         selectedQuestionType = null;
         const waveformEl = document.getElementById('waveform');
@@ -2946,72 +3044,119 @@ document.addEventListener('DOMContentLoaded', function() {
     }, 500);
 });
 
-// Add waveform click handler for question placement
-function setupWaveformClickHandler() {
-    if (!wavesurfer) return;
-    
-    const waveformContainer = document.querySelector('#waveform');
-    if (!waveformContainer) return;
-    
-    // Remove existing handler if any
-    if (waveformContainer._clickHandler) {
-        waveformContainer.removeEventListener('click', waveformContainer._clickHandler);
+// Kept so older calls don't break; clicks are now handled by wavesurfer's own 'click' event
+function setupWaveformClickHandler() {}
+
+// Clicking the waveform in question mode opens an editor for that exact moment
+function handleWaveformQuestionClick(timestamp) {
+    if (!selectedQuestionType) {
+        const hint = document.getElementById('questionTypeSelector');
+        if (hint) { hint.style.outline = '3px solid #f44336'; setTimeout(() => hint.style.outline = '', 1200); }
+        alert('Pick a question type first (Open-Ended, Multiple Choice, True/False or Matching), then click the waveform.');
+        return;
     }
-    
-    const clickHandler = function(e) {
-        // Only handle in question mode
-        if (waveformClickMode !== 'question') return;
-        if (!selectedQuestionType) {
-            alert('Please select a question type first (click one of the colored buttons above)');
-            return;
-        }
-        
-        // Get click position relative to waveform
-        const rect = waveformContainer.getBoundingClientRect();
-        const x = e.clientX - rect.left;
-        const relativeX = x / rect.width;
-        
-        // Calculate timestamp
-        const duration = wavesurfer.getDuration();
-        const timestamp = Math.floor(relativeX * duration);
-        
-        // Confirm and add question
-        const timeStr = formatTime(timestamp);
-        if (confirm(`Add ${getQuestionTypeLabel(selectedQuestionType)} question at ${timeStr}?`)) {
-            addQuestionAtTimestamp(selectedQuestionType, timestamp);
-            
-            // Visual feedback - flash at click location
-            const marker = document.createElement('div');
-            marker.style.cssText = `
-                position: absolute;
-                left: ${x}px;
-                top: 50%;
-                transform: translate(-50%, -50%);
-                width: 20px;
-                height: 20px;
-                background: #4caf50;
-                border-radius: 50%;
-                animation: pulse 0.5s ease-out;
-                pointer-events: none;
-                z-index: 1000;
-            `;
-            waveformContainer.style.position = 'relative';
-            waveformContainer.appendChild(marker);
-            setTimeout(() => marker.remove(), 500);
-            
-            // Reset selection
-            selectedQuestionType = null;
-            document.querySelectorAll('.question-type-btn').forEach(btn => {
-                btn.style.opacity = '1';
-                btn.style.transform = 'none';
-                btn.style.boxShadow = 'none';
-            });
-        }
-    };
-    
-    waveformContainer._clickHandler = clickHandler;
-    waveformContainer.addEventListener('click', clickHandler);
+    if (wavesurfer) { try { wavesurfer.pause(); wavesurfer.setTime(timestamp); } catch (e) {} }
+    openWaveformQuestionEditor(selectedQuestionType, timestamp);
 }
+
+function openWaveformQuestionEditor(qType, timestamp) {
+    closeWaveformQuestionEditor(false);
+
+    // Build the row with the normal builder, then show it in a popup until you click Add
+    addQuestionRow(qType, timestamp);
+    const list = document.getElementById('questionsBuilderList');
+    const row = list.lastElementChild;
+    if (!row) return;
+
+    const overlay = document.createElement('div');
+    overlay.id = 'waveQEditor';
+    overlay.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.45); z-index:5000; display:flex; align-items:center; justify-content:center; padding:16px;';
+    overlay.innerHTML = `
+        <div style="background:#fff; border-radius:10px; width:min(720px, 100%); max-height:90vh; overflow:auto; padding:18px; box-shadow:0 10px 30px rgba(0,0,0,0.3);">
+            <h3 style="margin:0 0 4px 0;">Add ${getQuestionTypeLabel(qType)} question at ${formatTime(timestamp)}</h3>
+            <p style="margin:0 0 12px 0; font-size:0.85rem; color:#666;">Type the prompt${qType === 'mc' ? ', fill in the choices and mark the correct one' : qType === 'tf' ? ' and mark the correct answer' : qType === 'match' ? ' and the matching pairs' : ''}. You can fine-tune the time (in seconds) too.</p>
+            <div id="waveQEditorSlot"></div>
+            <div style="display:flex; gap:10px; justify-content:flex-end; margin-top:12px;">
+                <button type="button" class="danger-btn" id="waveQCancel">Cancel</button>
+                <button type="button" class="action-btn" id="waveQAdd" style="background:#1e8e3e;">✔ Add Question</button>
+            </div>
+        </div>`;
+    document.body.appendChild(overlay);
+    overlay.querySelector('#waveQEditorSlot').appendChild(row);
+    // The row's own X button would leave an empty popup, so hide it while editing
+    const xBtn = row.querySelector('.danger-btn'); if (xBtn) xBtn.style.display = 'none';
+
+    overlay._row = row;
+    overlay.querySelector('#waveQCancel').onclick = () => closeWaveformQuestionEditor(false);
+    overlay.querySelector('#waveQAdd').onclick = () => closeWaveformQuestionEditor(true);
+    overlay.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeWaveformQuestionEditor(false);
+        if (e.key === 'Enter' && e.target.classList.contains('q-text')) closeWaveformQuestionEditor(true);
+    });
+    setTimeout(() => { const t = row.querySelector('.q-text'); if (t) t.focus(); }, 50);
+}
+
+function closeWaveformQuestionEditor(keep) {
+    const overlay = document.getElementById('waveQEditor');
+    if (!overlay) return;
+    const row = overlay._row;
+    if (keep && row) {
+        const text = row.querySelector('.q-text');
+        if (!text.value.trim()) { text.style.border = '2px solid #f44336'; text.focus(); return; }
+        if (row.getAttribute('data-type') === 'mc') {
+            const blank = ['a','b','c','d'].filter(k => !row.querySelector('.opt-' + k).value.trim());
+            if (blank.length && !confirm(`Choice${blank.length > 1 ? 's' : ''} ${blank.join(', ').toUpperCase()} ${blank.length > 1 ? 'are' : 'is'} blank. Add anyway?`)) return;
+        }
+        const xBtn = row.querySelector('.danger-btn'); if (xBtn) xBtn.style.display = '';
+        const list = document.getElementById('questionsBuilderList');
+        list.appendChild(row);
+        sortQuestionRowsByTime();
+        row.style.transition = 'background 1s'; row.style.background = '#e8f5e9';
+        setTimeout(() => { row.style.background = '#fff'; }, 1200);
+    } else if (row) {
+        row.remove();
+    }
+    overlay.remove();
+    renderQuestionMarkers();
+}
+
+function sortQuestionRowsByTime() {
+    const list = document.getElementById('questionsBuilderList');
+    if (!list) return;
+    Array.from(list.children)
+        .sort((a, b) => (parseInt(a.querySelector('.q-time')?.value) || 0) - (parseInt(b.querySelector('.q-time')?.value) || 0))
+        .forEach(r => list.appendChild(r));
+}
+
+// Blue pins on the waveform for every question, so you can see where they fall
+function renderQuestionMarkers() {
+    if (!regionsPlugin || !wavesurfer) return;
+    const duration = wavesurfer.getDuration();
+    if (!duration) return;
+    regionsPlugin.getRegions().filter(r => String(r.id).startsWith('qmark-')).forEach(r => r.remove());
+    document.querySelectorAll('#questionsBuilderList .question-row-item').forEach((row, i) => {
+        const t = parseInt(row.querySelector('.q-time')?.value);
+        if (isNaN(t) || t > duration) return;
+        regionsPlugin.addRegion({
+            id: 'qmark-' + i + '-' + Date.now(),
+            start: t,
+            content: '❓' + (i + 1),
+            color: 'rgba(0, 121, 211, 0.9)',
+            drag: false,
+            resize: false
+        });
+    });
+}
+
+// Keep pins in sync when questions are typed, deleted or loaded for editing
+document.addEventListener('DOMContentLoaded', () => {
+    const list = document.getElementById('questionsBuilderList');
+    if (!list) return;
+    let pending = null;
+    const refresh = () => { clearTimeout(pending); pending = setTimeout(renderQuestionMarkers, 250); };
+    new MutationObserver(refresh).observe(list, { childList: true });
+    list.addEventListener('input', (e) => { if (e.target.classList.contains('q-time')) refresh(); });
+});
 
 function getQuestionTypeLabel(type) {
     switch(type) {
