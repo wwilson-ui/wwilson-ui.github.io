@@ -327,7 +327,7 @@
                                                 <button type="button" class="question-type-btn" data-qtype="tf" style="padding: 8px 14px; background: #f4b400; color: black; border: none; border-radius: 6px; cursor: pointer; font-size: 0.85rem; font-weight: 600;">⚖️ True/False</button>
                                                 <button type="button" class="question-type-btn" data-qtype="match" style="padding: 8px 14px; background: #e53935; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 0.85rem; font-weight: 600;">🔗 Matching</button>
                                             </div>
-                                            <p style="font-size: 0.8rem; color: #666; margin: 8px 0 0 0; font-style: italic;">💡 Click a question type button, then click anywhere on the waveform to add that question at that timestamp.</p>
+                                            <p style="font-size: 0.8rem; color: #666; margin: 8px 0 0 0; font-style: italic;">💡 Pick a question type, then click the spot on the waveform where the audio should pause. A box opens to type the question. Blue ❓ pins show where your questions are.</p>
                                         </div>
                                     </div>
 
@@ -467,7 +467,8 @@
                             </div>
 
                             <div style="display: flex; gap: 10px;">
-                                <button id="publishBtn" class="action-btn" onclick="saveNewAssignment()">Publish Assignment</button>
+                                <button id="publishBtn" class="action-btn" onclick="saveNewAssignment(false)">Publish Assignment</button>
+                                <button id="saveDraftBtn" class="action-btn" style="background:#757575;" onclick="saveNewAssignment(true)">💾 Save as Draft</button>
                                 <button id="cancelEditBtn" class="danger-btn hidden" onclick="cancelEdit()">Cancel Edit</button>
                             </div>
                         </div>
@@ -476,6 +477,15 @@
                             <h2 style="margin-top: 0;">Manage Active Assignments</h2>
                             
                             <div style="display: flex; gap: 15px; margin-bottom: 20px; background: #f8f9fa; padding: 15px; border-radius: 8px; border: 1px solid #ddd;">
+                                <div style="flex: 1;">
+                                    <label style="font-size: 0.9rem; font-weight: bold; color: #444;">👁️ Show:</label>
+                                    <select id="filterStatusSelect" onchange="loadTeacherAssignments()" style="width: 100%; padding: 8px; border-radius: 4px; border: 1px solid #ccc; margin-top: 5px;">
+                                        <option value="ACTIVE">Published + Drafts</option>
+                                        <option value="draft">📝 Drafts only</option>
+                                        <option value="library">📚 Library</option>
+                                        <option value="ALL">Everything</option>
+                                    </select>
+                                </div>
                                 <div style="flex: 1;">
                                     <label style="font-size: 0.9rem; font-weight: bold; color: #444;">📁 Filter by Folder:</label>
                                     <select id="filterFolderSelect" onchange="loadTeacherAssignments()" style="width: 100%; padding: 8px; border-radius: 4px; border: 1px solid #ccc; margin-top: 5px;">
