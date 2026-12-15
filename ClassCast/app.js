@@ -656,7 +656,7 @@ window.setAssignmentStatus = async function(id, status) {
 };
 
 // Copies an assignment and its questions into a brand-new draft (no classes, dates, students or scores)
-window.copyAssignment = async function(id) {
+window.copyAssignment = async function(id, toLibrary = false) {
     try {
         const { data: src, error } = await sb.from('classcast_assignments').select('*').eq('id', id).single();
         if (error || !src) throw new Error(error ? error.message : 'Assignment not found');
@@ -667,12 +667,12 @@ window.copyAssignment = async function(id) {
         ['id', 'created_at'].forEach(k => delete copy[k]);
         copy.teacher_email = userPerms.email;
         Object.assign(copy, {
-            title: src.title + ' (copy)',
+            title: toLibrary ? src.title : src.title + ' (copy)',
             target_class: '[]', target_students: '[]',
             open_date: null, close_date: null,
             is_manually_closed: false,
             subspark_url: '',
-            status: 'draft'
+            status: toLibrary ? 'library' : 'draft'
         });
         const { data: inserted, error: insErr } = await sb.from('classcast_assignments').insert([copy]).select();
         if (insErr) throw new Error(insErr.message);
@@ -684,6 +684,10 @@ window.copyAssignment = async function(id) {
             if (qErr) throw new Error("Copied the assignment, but not its questions: " + qErr.message);
         }
         await loadTeacherAssignments();
+        if (toLibrary) {
+            alert(`Saved a copy of "${src.title}" to your Library.\n\nThe original is unchanged and still live for students. Use Show → 📚 Library to find the copy and its 🔗 Template Link.`);
+            return;
+        }
         editAssignment(newId);
         alert("Copied as a new draft. Pick this year's classes and dates, then Publish.");
     } catch (e) { alert("Copy failed: " + e.message); }
@@ -760,7 +764,7 @@ async function loadTeacherAssignments() {
             <button onclick="toggleAssignmentSetting('${a.id}','allow_skip_ahead',${!skipOn})" class="action-btn" style="background:${skipOn ? '#00897b' : '#9e9e9e'}; padding: 6px 10px; font-size: 0.85rem;" title="Let students jump ahead past where they've listened. Takes effect the next time a student opens it.">⏭️ Skip ahead: ${skipOn ? 'On' : 'Off'}</button>`;
         const linkBtn = st === 'library' ? `<button onclick="copyTemplateLink('${a.id}')" class="action-btn" style="background:#37474f; padding: 6px 10px; font-size: 0.85rem;" title="Copy a link for your plans. Opening it makes a fresh draft copy of this assignment.">🔗 Template Link</button>` : '';
         const statusBtns = settingsBtns + linkBtn + (st === 'published'
-                ? `<button onclick="setAssignmentStatus('${a.id}','library')" class="action-btn" style="background:#1565c0; padding: 6px 10px; font-size: 0.85rem;" title="Hide from students and keep for next year">📚 To Library</button>`
+                ? `<button onclick="if(confirm('Save a copy of this assignment to your Library?\\n\\nThe original stays exactly as it is and stays live for students.')) copyAssignment('${a.id}', true)" class="action-btn" style="background:#1565c0; padding: 6px 10px; font-size: 0.85rem;" title="Keep a reusable copy in your Library. The original is not changed.">📚 Save Copy to Library</button>`
                 : st === 'draft'
                 ? `<button onclick="setAssignmentStatus('${a.id}','library')" class="action-btn" style="background:#1565c0; padding: 6px 10px; font-size: 0.85rem;">📚 To Library</button>`
                 : '')
