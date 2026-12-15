@@ -759,17 +759,17 @@ async function loadTeacherAssignments() {
                         <span class="toggle-label" style="color: ${isOpen ? '#4caf50' : '#d32f2f'};">${isOpen ? 'Open' : 'Closed'}</span>
                     </label>` : '';
         const speedOn = a.allow_speed !== false, skipOn = a.allow_skip_ahead === true;
-        const settingsBtns = `
-            <button onclick="toggleAssignmentSetting('${a.id}','allow_speed',${!speedOn})" class="action-btn" style="background:${speedOn ? '#00897b' : '#9e9e9e'}; padding: 6px 10px; font-size: 0.85rem;" title="Let students change playback speed. Takes effect the next time a student opens it.">⏩ Speed: ${speedOn ? 'On' : 'Off'}</button>
-            <button onclick="toggleAssignmentSetting('${a.id}','allow_skip_ahead',${!skipOn})" class="action-btn" style="background:${skipOn ? '#00897b' : '#9e9e9e'}; padding: 6px 10px; font-size: 0.85rem;" title="Let students jump ahead past where they've listened. Takes effect the next time a student opens it.">⏭️ Skip ahead: ${skipOn ? 'On' : 'Off'}</button>`;
-        const linkBtn = st === 'library' ? `<button onclick="copyTemplateLink('${a.id}')" class="action-btn" style="background:#37474f; padding: 6px 10px; font-size: 0.85rem;" title="Copy a link for your plans. Opening it makes a fresh draft copy of this assignment.">🔗 Template Link</button>` : '';
-        const statusBtns = settingsBtns + linkBtn + (st === 'published'
-                ? `<button onclick="if(confirm('Save a copy of this assignment to your Library?\\n\\nThe original stays exactly as it is and stays live for students.')) copyAssignment('${a.id}', true)" class="action-btn" style="background:#1565c0; padding: 6px 10px; font-size: 0.85rem;" title="Keep a reusable copy in your Library. The original is not changed.">📚 Save Copy to Library</button>`
-                : st === 'draft'
-                ? `<button onclick="setAssignmentStatus('${a.id}','library')" class="action-btn" style="background:#1565c0; padding: 6px 10px; font-size: 0.85rem;">📚 To Library</button>`
-                : '')
-            + `<button onclick="copyAssignment('${a.id}')" class="action-btn" style="background:#6a1b9a; padding: 6px 10px; font-size: 0.85rem;" title="Make a new draft copy with the same audio and questions">📋 Copy</button>`;
-        
+        const safeTitle = escapeHTML(a.title).replace(/'/g, "\\'");
+        const menuItems = [
+            st === 'published' ? `<button class="cc-menu-item" onclick="ccCloseMenus(); if(confirm('Save a copy of this assignment to your Library?\\n\\nThe original stays exactly as it is and stays live for students.')) copyAssignment('${a.id}', true)">📚 Save copy to Library<small>Original stays live and unchanged</small></button>` : '',
+            st === 'draft' ? `<button class="cc-menu-item" onclick="ccCloseMenus(); setAssignmentStatus('${a.id}','library')">📚 Move to Library<small>Keep it as a template</small></button>` : '',
+            st === 'library' ? `<button class="cc-menu-item" onclick="ccCloseMenus(); copyTemplateLink('${a.id}')">🔗 Copy template link<small>For your plans, opens a fresh draft</small></button>` : '',
+            st === 'library' ? `<button class="cc-menu-item" onclick="ccCloseMenus(); setAssignmentStatus('${a.id}','draft')">📝 Move back to Drafts</button>` : '',
+            `<button class="cc-menu-item" onclick="ccCloseMenus(); copyAssignment('${a.id}')">📋 Make a copy<small>New draft with same audio &amp; questions</small></button>`,
+            `<div class="cc-menu-sep"></div>`,
+            `<button class="cc-menu-item cc-danger" onclick="ccCloseMenus(); deleteAssignment('${a.id}')">🗑️ Delete…</button>`
+        ].join('');
+
         return `
         <tr>
             <td>
@@ -777,14 +777,22 @@ async function loadTeacherAssignments() {
                 <strong style="font-size: 1.05rem;">${escapeHTML(a.title)}</strong>${statusBadge}<br>
                 <span style="font-size: 0.85rem; color: #666;">Created: ${new Date(a.created_at).toLocaleDateString()}</span>
             </td>
-            <td>${escapeHTML(a.target_class || 'All Classes')}</td>
+            <td>${(() => { let cl = []; try { cl = JSON.parse(a.target_class || '[]'); } catch (e) { cl = a.target_class ? [a.target_class] : []; } if (!Array.isArray(cl)) cl = [cl]; return cl.length ? cl.map(c => `<span style="display:inline-block; background:#e3f2fd; color:#0d47a1; padding:2px 8px; border-radius:12px; font-size:0.8rem; margin:2px;">${escapeHTML(c)}</span>`).join('') : '<span style="color:#999; font-size:0.85rem;">No class yet</span>'; })()}</td>
             <td>
-                <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
-                    ${toggleHtml}
-                    <button onclick="viewAssignmentProgress('${a.id}')" class="action-btn" style="background: #2e7d32; padding: 6px 10px; font-size: 0.85rem;">📊 Scores</button>
-                    <button onclick="editAssignment('${a.id}')" class="action-btn" style="background: #f57c00; padding: 6px 10px; font-size: 0.85rem;">✏️ Edit</button>
-                    ${statusBtns}
-                    <button onclick="deleteAssignment('${a.id}')" class="danger-btn" style="padding: 6px 10px; font-size: 0.85rem;">🗑️</button>
+                <div class="cc-actions">
+                    <div class="cc-row">
+                        ${toggleHtml}
+                        <button onclick="viewAssignmentProgress('${a.id}')" class="cc-btn cc-btn-green">📊 Scores</button>
+                        <button onclick="editAssignment('${a.id}')" class="cc-btn cc-btn-orange">✏️ Edit</button>
+                        <details class="cc-more">
+                            <summary class="cc-btn cc-btn-plain" title="More actions">⋯ More</summary>
+                            <div class="cc-menu">${menuItems}</div>
+                        </details>
+                    </div>
+                    <div class="cc-row cc-settings" title="Student settings. Changes apply the next time a student opens the assignment.">
+                        <label class="cc-mini"><input type="checkbox" ${speedOn ? 'checked' : ''} onchange="toggleAssignmentSetting('${a.id}','allow_speed',this.checked)"><span class="cc-track"></span>Speed control</label>
+                        <label class="cc-mini"><input type="checkbox" ${skipOn ? 'checked' : ''} onchange="toggleAssignmentSetting('${a.id}','allow_skip_ahead',this.checked)"><span class="cc-track"></span>Skip ahead</label>
+                    </div>
                 </div>
             </td>
         </tr>
@@ -805,7 +813,15 @@ window.viewAssignmentProgress = function(assignmentId) {
     }, 500);
 };
 
-window.deleteAssignment = async function(id) { if(confirm("Delete this assignment?")) { await sb.from('classcast_assignments').delete().eq('id', id); loadTeacherAssignments(); } };
+window.deleteAssignment = async function(id) {
+    const { count } = await sb.from('classcast_progress').select('*', { count: 'exact', head: true }).eq('assignment_id', id);
+    const warn = count ? `\n\n⚠️ ${count} student${count === 1 ? ' has' : 's have'} progress on this assignment. Their answers and scores will be deleted too. This can't be undone.` : "\n\nThis can't be undone.";
+    if (!confirm("Delete this assignment?" + warn)) return;
+    if (count && prompt('Type DELETE to confirm') !== 'DELETE') return;
+    const { error } = await sb.from('classcast_assignments').delete().eq('id', id);
+    if (error) alert("Could not delete: " + error.message);
+    loadTeacherAssignments();
+};
 
 window.toggleAssignmentStatus = async function(assignmentId, isOpen) {
     const is_manually_closed = !isOpen;
@@ -3656,4 +3672,45 @@ async function handleTemplateLinkOnLoad() {
         if (sb && currentUser && (userPerms.isTeacher || tries > 40)) { clearInterval(iv); handleTemplateLinkOnLoad(); }
         if (tries > 60) clearInterval(iv);
     }, 250);
+})();
+
+
+// ================= ACTIONS COLUMN STYLES & MENU =================
+window.ccCloseMenus = function(except) {
+    document.querySelectorAll('details.cc-more[open]').forEach(d => { if (d !== except) d.removeAttribute('open'); });
+};
+document.addEventListener('click', (e) => {
+    const inside = e.target.closest && e.target.closest('details.cc-more');
+    ccCloseMenus(inside || null);
+});
+(function injectActionStyles() {
+    if (document.getElementById('cc-action-styles')) return;
+    const st = document.createElement('style');
+    st.id = 'cc-action-styles';
+    st.textContent = `
+        .cc-actions { display:flex; flex-direction:column; gap:8px; min-width:260px; }
+        .cc-row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+        .cc-btn { border:none; border-radius:6px; padding:6px 10px; font-size:0.85rem; font-weight:600; cursor:pointer; color:#fff; line-height:1.2; list-style:none; user-select:none; }
+        .cc-btn:hover { filter:brightness(0.93); }
+        .cc-btn-green { background:#2e7d32; } .cc-btn-orange { background:#ef6c00; }
+        .cc-btn-plain { background:#fff; color:#333; border:1px solid #ccc; }
+        .cc-more { position:relative; }
+        .cc-more > summary::-webkit-details-marker { display:none; }
+        .cc-more > summary { display:inline-block; }
+        .cc-menu { position:absolute; right:0; top:calc(100% + 4px); z-index:50; background:#fff; border:1px solid #ddd; border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,0.15); padding:6px; min-width:240px; }
+        .cc-menu-item { display:block; width:100%; text-align:left; background:none; border:none; padding:8px 10px; border-radius:6px; cursor:pointer; font-size:0.9rem; color:#222; }
+        .cc-menu-item small { display:block; color:#777; font-size:0.75rem; margin-top:2px; }
+        .cc-menu-item:hover { background:#f1f3f4; }
+        .cc-menu-item.cc-danger { color:#c62828; }
+        .cc-menu-item.cc-danger:hover { background:#ffebee; }
+        .cc-menu-sep { height:1px; background:#eee; margin:4px 2px; }
+        .cc-settings { font-size:0.8rem; color:#555; gap:14px; }
+        .cc-mini { display:inline-flex; align-items:center; gap:6px; cursor:pointer; font-weight:normal; margin:0; }
+        .cc-mini input { display:none; }
+        .cc-track { width:30px; height:16px; border-radius:16px; background:#bbb; position:relative; transition:background .15s; flex-shrink:0; }
+        .cc-track::after { content:''; position:absolute; top:2px; left:2px; width:12px; height:12px; border-radius:50%; background:#fff; transition:left .15s; }
+        .cc-mini input:checked + .cc-track { background:#00897b; }
+        .cc-mini input:checked + .cc-track::after { left:16px; }
+    `;
+    document.head.appendChild(st);
 })();
