@@ -23,6 +23,8 @@ let currentActiveQuestionId = null;
 let previousTotalTime = 0; 
 let realtimeSubscription = null; 
 let lastSkipTime = -999; // Track last skip to prevent infinite loops
+let assignmentCompleted = false;   // once true, every later save keeps status 'completed'
+let resumeFromSecond = 0;          // where to put the player when the audio is ready
 
 // Progress View State
 let filterNeedsGrading = false;
@@ -52,6 +54,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if(player) {
         player.addEventListener('timeupdate', handleAudioTimeUpdate);
         player.addEventListener('seeking', () => { 
+            if (window.currentAssignment?.allow_skip_ahead === true) return;
             if(player.currentTime > maxReachedTime + 1) player.currentTime = maxReachedTime; 
         });
         const playSVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-left: 2px;"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>`;
@@ -67,6 +70,13 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (playBtn) playBtn.innerHTML = playSVG; 
         });
         player.addEventListener('loadedmetadata', () => {
+            if (currentAssignmentId && resumeFromSecond > 0 && resumeFromSecond < player.duration - 2) {
+                player.currentTime = resumeFromSecond;
+                const td = document.getElementById('currentTimeDisplay'); if (td) td.innerText = formatTime(resumeFromSecond);
+                const sc = document.getElementById('audioScrubber'); if (sc) sc.value = Math.floor(resumeFromSecond);
+                showResumeToast(resumeFromSecond);
+            }
+            resumeFromSecond = 0;
             const scrubber = document.getElementById('audioScrubber');
             const durDisplay = document.getElementById('durationDisplay');
             if (scrubber) scrubber.max = Math.floor(player.duration);
@@ -74,7 +84,22 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
         player.addEventListener('ended', handleAudioComplete);
     }
+    // Save their spot when they close the tab, switch away, or the laptop sleeps
+    document.addEventListener('visibilitychange', () => {
+        const pl = document.getElementById('audioPlayer');
+        if (document.visibilityState === 'hidden' && currentAssignmentId && pl && pl.currentTime > 0) {
+            logProgress(Math.floor(pl.currentTime), 'in_progress');
+        }
+    });
 });
+
+function showResumeToast(sec) {
+    const t = document.createElement('div');
+    t.textContent = `▶ Picking up where you left off (${formatTime(sec)})`;
+    t.style.cssText = 'position:fixed; bottom:24px; left:50%; transform:translateX(-50%); background:#1e8e3e; color:#fff; padding:10px 18px; border-radius:8px; z-index:7000; font-weight:bold; box-shadow:0 4px 12px rgba(0,0,0,0.25);';
+    document.body.appendChild(t);
+    setTimeout(() => t.remove(), 4000);
+}
 
 function switchView(viewId) {
     document.querySelectorAll('.view-section').forEach(el => el.classList.add('hidden'));
@@ -170,6 +195,23 @@ window.scrubAudio = function(e) {
     if(qModal) qModal.classList.add('hidden');
     currentActiveQuestionId = null;  
 };
+
+// Credit for one answer: 1 = full, 0.5 = partial, 0 = none (older answers only have isCorrect)
+function creditOf(ans) {
+    if (!ans) return 0;
+    if (typeof ans.credit === 'number') return ans.credit;
+    return ans.isCorrect === true ? 1 : 0;
+}
+function fmtPts(n) { return Number.isInteger(n) ? String(n) : n.toFixed(1); }
+
+// Date boxes use your local time; the database stores an exact moment (UTC). Convert both ways.
+function localInputToISO(v) { return v ? new Date(v).toISOString() : null; }
+function isoToLocalInput(iso) {
+    if (!iso) return '';
+    const d = new Date(iso); if (isNaN(d)) return '';
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+function fmtWhen(iso) { return new Date(iso).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); }
 
 function formatTime(seconds) {
     if (isNaN(seconds)) return "0:00";
@@ -286,6 +328,7 @@ window.addQuestionRow = function(type, qDataOrTimestamp = null) {
     const div = document.createElement('div');
     div.className = 'question-row-item';
     div.setAttribute('data-type', type); 
+    if (qDataOrTimestamp && typeof qDataOrTimestamp === 'object' && qDataOrTimestamp.id) div.setAttribute('data-qid', qDataOrTimestamp.id);
     div.style.border = "1px solid #ccc"; div.style.padding = "10px"; div.style.marginBottom = "10px"; div.style.borderRadius = "4px"; div.style.background = "#fff";
 
     // Handle both qData object and simple timestamp number
@@ -414,8 +457,8 @@ window.editAssignment = async function(id) {
     renderSkipZones(); // Display the loaded skip zones
 
     // FEATURE 4: Load dates when editing
-    document.getElementById('newAssignOpenDate').value = assignData.open_date ? assignData.open_date.slice(0, 16) : '';
-    document.getElementById('newAssignCloseDate').value = assignData.close_date ? assignData.close_date.slice(0, 16) : '';
+    document.getElementById('newAssignOpenDate').value = isoToLocalInput(assignData.open_date);
+    document.getElementById('newAssignCloseDate').value = isoToLocalInput(assignData.close_date);
 
     const editStatus = assignData.status || 'published';
     document.getElementById('publishBtn').innerText = editStatus === 'published' ? 'Update Assignment' : 'Publish Assignment';
@@ -434,7 +477,7 @@ window.cancelEdit = function() {
     
     document.querySelectorAll('.class-checkbox').forEach(cb => {
         cb.checked = false;
-        document.getElementById(`student-list-${cb.getAttribute('data-class-id')}`).style.display = 'none';
+        const sl = document.getElementById(`student-list-${cb.getAttribute('data-class-id')}`); if (sl) sl.style.display = 'none';
     });
     document.querySelectorAll('.student-checkbox').forEach(cb => cb.checked = false);
     
@@ -533,8 +576,8 @@ window.saveNewAssignment = async function(asDraft = false) {
             allow_skip_ahead: document.getElementById('newAssignAllowSkipAhead')?.checked || false,
             additional_links: JSON.stringify(finalLinks),
             skip_zones: currentSkipZones,
-            open_date: document.getElementById('newAssignOpenDate').value || null,
-            close_date: document.getElementById('newAssignCloseDate').value || null,
+            open_date: localInputToISO(document.getElementById('newAssignOpenDate').value),
+            close_date: localInputToISO(document.getElementById('newAssignCloseDate').value),
             is_manually_closed: false,
             status: asDraft ? 'draft' : 'published'
         };
@@ -543,8 +586,6 @@ window.saveNewAssignment = async function(asDraft = false) {
             const { error: updErr } = await sb.from('classcast_assignments').update(assignPayload).eq('id', editingAssignmentId);
             if (updErr) throw new Error("Could not save assignment: " + updErr.message);
             newId = editingAssignmentId;
-            const { error: delErr } = await sb.from('classcast_questions').delete().eq('assignment_id', newId);
-            if (delErr) throw new Error("Could not update questions: " + delErr.message);
         } else {
             const { data: assignData, error: insErr } = await sb.from('classcast_assignments').insert([{ ...assignPayload, teacher_email: userPerms.email }]).select();
             if (insErr || !assignData || !assignData[0]) throw new Error("Could not save assignment: " + (insErr ? insErr.message : 'no row returned'));
@@ -568,13 +609,35 @@ window.saveNewAssignment = async function(asDraft = false) {
                     options = { pairs: [{ t: row.querySelector('.p1-t').value, m: row.querySelector('.p1-m').value }, { t: row.querySelector('.p2-t').value, m: row.querySelector('.p2-m').value }, { t: row.querySelector('.p3-t').value, m: row.querySelector('.p3-m').value }] };
                     correctAnswer = options; 
                 }
-                questionsToInsert.push({ assignment_id: newId, trigger_second: parseInt(time), question_text: text, question_type: type, options: options, correct_answer: correctAnswer });
+                const qRow = { assignment_id: newId, trigger_second: parseInt(time), question_text: text, question_type: type, options: options, correct_answer: correctAnswer };
+                if (row.getAttribute('data-qid')) qRow.id = parseInt(row.getAttribute('data-qid'));
+                questionsToInsert.push(qRow);
             }
         });
 
-        if (questionsToInsert.length > 0) {
-            const { error: qErr } = await sb.from('classcast_questions').insert(questionsToInsert);
-            if (qErr) throw new Error("Assignment saved, but the questions did not: " + qErr.message);
+        // Existing questions are updated in place (same ID), so students' saved answers stay attached to them.
+        const keepIds = questionsToInsert.filter(q => q.id).map(q => q.id);
+        for (const q of questionsToInsert.filter(q => q.id)) {
+            const { id, ...fields } = q;
+            const { error: uErr } = await sb.from('classcast_questions').update(fields).eq('id', id).eq('assignment_id', newId);
+            if (uErr) throw new Error("Assignment saved, but a question did not: " + uErr.message);
+        }
+        const brandNew = questionsToInsert.filter(q => !q.id);
+        if (brandNew.length > 0) {
+            const { error: qErr } = await sb.from('classcast_questions').insert(brandNew);
+            if (qErr) throw new Error("Assignment saved, but the new questions did not: " + qErr.message);
+        }
+        if (editingAssignmentId) {
+            // Remove only the questions you deleted in the editor
+            const { data: existingQs } = await sb.from('classcast_questions').select('id').eq('assignment_id', newId);
+            const removed = (existingQs || []).map(q => q.id).filter(id => !keepIds.includes(id));
+            if (removed.length) {
+                const { count } = await sb.from('classcast_progress').select('*', { count: 'exact', head: true }).eq('assignment_id', newId);
+                if (!count || confirm(`You removed ${removed.length} question${removed.length > 1 ? 's' : ''}. Students' answers to ${removed.length > 1 ? 'them' : 'it'} will no longer show. Remove anyway?`)) {
+                    const { error: dErr } = await sb.from('classcast_questions').delete().in('id', removed);
+                    if (dErr) throw new Error("Could not remove deleted questions: " + dErr.message);
+                }
+            }
         }
         alert(asDraft ? "Draft saved! Students can't see it until you publish." : "Assignment published!"); cancelEdit(); loadTeacherAssignments();
         currentSkipZones = []; renderSkipZones(); // Add this line to clear the cuts
@@ -675,18 +738,28 @@ async function loadTeacherAssignments() {
         const isClosed = a.is_manually_closed || false;
         const isOpen = !isClosed;
         const st = a.status || 'published';
-        const statusBadge = st === 'draft'
+        const nowD = new Date();
+        const schedBadge = st !== 'published' ? ''
+            : (a.open_date && new Date(a.open_date) > nowD) ? `<span style="font-size:0.75rem; background:#ede7f6; color:#4527a0; padding:2px 6px; border-radius:4px; margin-left:6px;" title="Students can't see it until then">⏰ Opens ${fmtWhen(a.open_date)}</span>`
+            : (a.close_date && new Date(a.close_date) < nowD) ? `<span style="font-size:0.75rem; background:#eceff1; color:#455a64; padding:2px 6px; border-radius:4px; margin-left:6px;" title="Past its close date, so students can't see it">⌛ Closed ${fmtWhen(a.close_date)}</span>`
+            : '';
+        const statusBadge = schedBadge + (st === 'draft'
             ? '<span style="font-size:0.75rem; background:#fff3cd; color:#7a5d00; padding:2px 6px; border-radius:4px; margin-left:6px;">📝 Draft</span>'
             : st === 'library'
             ? '<span style="font-size:0.75rem; background:#e3f2fd; color:#0d47a1; padding:2px 6px; border-radius:4px; margin-left:6px;">📚 Library</span>'
-            : '';
+            : '');
         const toggleHtml = st === 'published' ? `
                     <label class="toggle-switch" style="margin: 0;">
                         <input type="checkbox" ${isOpen ? 'checked' : ''} onchange="toggleAssignmentStatus('${a.id}', this.checked)">
                         <span class="toggle-slider"></span>
                         <span class="toggle-label" style="color: ${isOpen ? '#4caf50' : '#d32f2f'};">${isOpen ? 'Open' : 'Closed'}</span>
                     </label>` : '';
-        const statusBtns = (st === 'published'
+        const speedOn = a.allow_speed !== false, skipOn = a.allow_skip_ahead === true;
+        const settingsBtns = `
+            <button onclick="toggleAssignmentSetting('${a.id}','allow_speed',${!speedOn})" class="action-btn" style="background:${speedOn ? '#00897b' : '#9e9e9e'}; padding: 6px 10px; font-size: 0.85rem;" title="Let students change playback speed. Takes effect the next time a student opens it.">⏩ Speed: ${speedOn ? 'On' : 'Off'}</button>
+            <button onclick="toggleAssignmentSetting('${a.id}','allow_skip_ahead',${!skipOn})" class="action-btn" style="background:${skipOn ? '#00897b' : '#9e9e9e'}; padding: 6px 10px; font-size: 0.85rem;" title="Let students jump ahead past where they've listened. Takes effect the next time a student opens it.">⏭️ Skip ahead: ${skipOn ? 'On' : 'Off'}</button>`;
+        const linkBtn = st === 'library' ? `<button onclick="copyTemplateLink('${a.id}')" class="action-btn" style="background:#37474f; padding: 6px 10px; font-size: 0.85rem;" title="Copy a link for your plans. Opening it makes a fresh draft copy of this assignment.">🔗 Template Link</button>` : '';
+        const statusBtns = settingsBtns + linkBtn + (st === 'published'
                 ? `<button onclick="setAssignmentStatus('${a.id}','library')" class="action-btn" style="background:#1565c0; padding: 6px 10px; font-size: 0.85rem;" title="Hide from students and keep for next year">📚 To Library</button>`
                 : st === 'draft'
                 ? `<button onclick="setAssignmentStatus('${a.id}','library')" class="action-btn" style="background:#1565c0; padding: 6px 10px; font-size: 0.85rem;">📚 To Library</button>`
@@ -1563,6 +1636,8 @@ window.loadStudentAssignments = async function() {
     dash.innerHTML = '<h2 style="margin-top:0;">My Dashboard</h2><p>Loading your assignments...</p>';
     const { data: assignments } = await sb.from('classcast_assignments').select('*').order('created_at', { ascending: false });
     const { data: progressData } = await sb.from('classcast_progress').select('*').eq('student_email', currentUser?.email || '');
+    window._studentProgressCache = progressData || [];
+    window._studentAssignCache = assignments || [];
 
     let assigned='', inProg='', comp='';
 
@@ -1599,7 +1674,10 @@ window.loadStudentAssignments = async function() {
                 let badge = selectedValue === 'all' ? `<span style="background:#eee; color:#555; padding:2px 6px; border-radius:4px; font-size:0.75rem; margin-right:10px;">${aClasses.filter(c=>names.includes(c)).join(', ')}</span>` : '';
                 const card = `<div style="border: 1px solid #dee2e6; padding: 15px; border-radius: 6px; margin-bottom: 10px; display:flex; justify-content:space-between; align-items:center; background: #fff;">
                                 <div>${badge} <strong style="font-size: 1.1rem; color: #333;">${d.title}</strong></div>
-                                <button class="action-btn" style="background: ${btnColor}; ${btnColor==='#f4b400'?'color: #000;':''}" onclick="startAssignment(${d.id})">${btnText}</button>
+                                <div style="display:flex; gap:8px;">
+                                    ${prog && hasReleasedFeedback(prog) ? `<button class="action-btn" style="background:#6a1b9a;" onclick="showStudentFeedback(${d.id})">💬 Feedback</button>` : ''}
+                                    <button class="action-btn" style="background: ${btnColor}; ${btnColor==='#f4b400'?'color: #000;':''}" onclick="startAssignment(${d.id})">${btnText}</button>
+                                </div>
                               </div>`;
 
                 if (!prog) assigned += card; else if (prog.status === 'in_progress') inProg += card; else comp += card;
@@ -1620,6 +1698,8 @@ window.startAssignment = async function(assignId) {
     sessionStartTime = null; 
     maxReachedTime = 0; 
     rewindCount = 0; 
+    assignmentCompleted = false;
+    resumeFromSecond = 0;
     studentSessionAnswers = {}; 
     currentActiveQuestionId = null; 
     previousTotalTime = 0; 
@@ -1639,6 +1719,9 @@ window.startAssignment = async function(assignId) {
         if (progData) {
             maxReachedTime = progData.furthest_second || 0; 
             rewindCount = progData.rewind_count || 0; 
+            assignmentCompleted = progData.status === 'completed';
+            // Pick up a few seconds before where they stopped (finished students start over to review)
+            resumeFromSecond = assignmentCompleted ? 0 : Math.max(0, maxReachedTime - 5);
             previousTotalTime = progData.total_session_seconds || 0; 
             
             // Parse student_answers if it's a JSON string
@@ -1751,15 +1834,19 @@ function handleAudioTimeUpdate() {
         if (Array.isArray(zones)) {
             for (let zone of zones) {
                 // Check if we're inside a skip zone AND haven't just skipped this zone
-                if (currentTime >= zone.start && currentTime < zone.end) {
-                    // Only skip if we haven't just done this skip (prevent infinite loop)
-                    if (Math.abs(currentTime - lastSkipTime) > 0.5) {
-                        console.log(`⏭️ Skipping from ${currentTime.toFixed(2)} to ${zone.end}`);
-                        player.currentTime = zone.end;
-                        lastSkipTime = zone.end; // Remember this skip
-                        maxReachedTime = Math.max(maxReachedTime, zone.end); // Update max time
-                        return; // Exit early, let next timeupdate handle the new position
+                // Jumping to zone.end lands outside the zone, so this can't loop
+                if (currentTime >= zone.start && currentTime < zone.end - 0.25) {
+                    // A zone that runs to the end of the audio (closing ads) means they're done
+                    if (player.duration && isFinite(player.duration) && zone.end >= player.duration - 2) {
+                        player.pause();
+                        maxReachedTime = Math.max(maxReachedTime, player.duration);
+                        if (answeredCheckpoints.length >= activeQuestions.length) handleAudioComplete();
+                        return;
                     }
+                    player.currentTime = zone.end;
+                    lastSkipTime = zone.end;
+                    maxReachedTime = Math.max(maxReachedTime, zone.end);
+                    return;
                 }
             }
         }
@@ -1844,12 +1931,23 @@ function handleAudioTimeUpdate() {
             };
         } else { if (!player.paused) player.pause(); }
     }
-    // Log progress every 10 seconds
+    // Treat the last 2 seconds as finished, in case 'ended' never fires (closing early, skip zone at the end)
+    if (!assignmentCompleted && player.duration && isFinite(player.duration) && player.currentTime >= player.duration - 2 && answeredCheckpoints.length >= activeQuestions.length) {
+        handleAudioComplete();
+        return;
+    }
+    // Log progress every 10 seconds (once per 10-second mark, not on every tick)
     const progressCheckTime = Math.floor(player.currentTime);
-    if(progressCheckTime > 0 && progressCheckTime % 10 === 0) logProgress(progressCheckTime, 'in_progress');
+    if (progressCheckTime > 0 && progressCheckTime % 10 === 0 && progressCheckTime !== window._lastLoggedSecond) {
+        window._lastLoggedSecond = progressCheckTime;
+        logProgress(progressCheckTime, 'in_progress');
+    }
 }
 
 function handleAudioComplete() {
+    if (window._completionShownFor === currentAssignmentId && assignmentCompleted) return; // already handled
+    window._completionShownFor = currentAssignmentId;
+    assignmentCompleted = true;
     logProgress(Math.floor(document.getElementById('audioPlayer').currentTime), 'completed');
     
     // THE NEW SPARK END-OF-AUDIO POPUP!
@@ -1885,17 +1983,40 @@ async function logProgress(currentSecond, status) {
     const safeUserEmail = currentUser?.email || ''; if(!safeUserEmail || !currentAssignmentId) return;
     let currentSessionTime = sessionStartTime ? Math.floor((new Date() - sessionStartTime) / 1000) : 0;
     let totalListenSeconds = previousTotalTime + currentSessionTime;
+
+    // Keep any grades/feedback the teacher saved while this student had the assignment open
+    try {
+        const { data: existing } = await sb.from('classcast_progress').select('student_answers, status, furthest_second').eq('student_email', safeUserEmail).eq('assignment_id', currentAssignmentId).maybeSingle();
+        if (existing) { window._savedStatus = existing.status; window._savedFurthest = existing.furthest_second || 0; } else { window._savedStatus = null; window._savedFurthest = 0; }
+        let saved = existing ? existing.student_answers : null;
+        if (typeof saved === 'string') saved = JSON.parse(saved || '{}');
+        if (saved) Object.keys(saved).forEach(qid => {
+            const t = saved[qid], mine = studentSessionAnswers[qid];
+            if (!t || !mine || String(t.answer) !== String(mine.answer)) return;
+            const teacherGraded = typeof t.credit === 'number' || ((mine.isCorrect === null || mine.isCorrect === undefined) && t.isCorrect !== null && t.isCorrect !== undefined);
+            if (!teacherGraded) return;
+            ['isCorrect', 'credit', 'feedback', 'feedbackReleased', 'gradedBy'].forEach(k => { if (t[k] !== undefined) mine[k] = t[k]; });
+        });
+    } catch (e) { /* if the check fails, save as before */ }
     
-    await sb.from('classcast_progress').upsert({ 
+    // Never move a finished student back to "In Progress", and never lower how far they got
+    const savedStatus = window._savedStatus || null, savedFurthest = window._savedFurthest || 0;
+    if (savedStatus === 'completed') assignmentCompleted = true;
+    const finalStatus = (assignmentCompleted || status === 'completed') ? 'completed' : status;
+    const furthest = Math.max(currentSecond || 0, Math.floor(maxReachedTime || 0), savedFurthest);
+
+    const { error: saveErr } = await sb.from('classcast_progress').upsert({ 
         student_email: safeUserEmail, 
         assignment_id: currentAssignmentId, 
-        furthest_second: currentSecond, 
+        furthest_second: furthest, 
         total_session_seconds: totalListenSeconds, 
-        status: status, 
+        status: finalStatus, 
         rewind_count: rewindCount, 
         student_answers: studentSessionAnswers,
         last_updated: new Date().toISOString() 
     }, { onConflict: 'student_email, assignment_id' });
+    // If the save failed (network blip, maintenance), retry a completion once a few seconds later
+    if (saveErr && finalStatus === 'completed') setTimeout(() => logProgress(currentSecond, 'completed'), 4000);
 }
 
 
@@ -1952,10 +2073,35 @@ function setupRealtimeProgress(assignId) {
     if (realtimeSubscription) sb.removeChannel(realtimeSubscription);
     document.getElementById('liveUpdateBadge').classList.remove('hidden');
     
-    realtimeSubscription = sb.channel('progress-updates')
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'classcast_progress', filter: `assignment_id=eq.${assignId}` }, payload => {
-            loadAssignmentProgress(true);
-        }).subscribe();
+    // Many students save every 10 seconds, so batch refreshes to at most one every 5 seconds
+    const scheduleRefresh = () => {
+        if (window._progressRefreshTimer) return;
+        window._progressRefreshTimer = setTimeout(() => { window._progressRefreshTimer = null; refreshProgressQuietly(assignId); }, 5000);
+    };
+    realtimeSubscription = sb.channel('progress-updates-' + assignId)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'classcast_progress', filter: `assignment_id=eq.${assignId}` }, scheduleRefresh)
+        .subscribe();
+
+    // Backup: also check every 20 seconds, in case live messages are blocked or dropped
+    clearInterval(window._progressPollTimer);
+    window._progressPollTimer = setInterval(() => {
+        const sel = document.getElementById('progressAssignmentSelect');
+        const panel = document.getElementById('admin-progress');
+        if (!sel || sel.value !== String(assignId)) return clearInterval(window._progressPollTimer);
+        if (document.visibilityState !== 'visible' || (panel && panel.offsetParent === null)) return;
+        refreshProgressQuietly(assignId);
+    }, 20000);
+}
+
+async function refreshProgressQuietly(assignId) {
+    if (document.getElementById('aiGradeModal')) return; // don't redraw under the AI grading panel
+    const wrap = document.getElementById('progressTableBody')?.closest('div');
+    const sx = wrap ? wrap.scrollLeft : 0, sy = wrap ? wrap.scrollTop : 0, wy = window.scrollY;
+    await loadAssignmentProgress(true);
+    if (wrap) { wrap.scrollLeft = sx; wrap.scrollTop = sy; }
+    window.scrollTo(0, wy);
+    const badge = document.getElementById('liveUpdateBadge');
+    if (badge) badge.title = 'Last updated ' + new Date().toLocaleTimeString();
 }
 
 window.loadAssignmentProgress = async function(isSilentRefresh = false) {
@@ -2064,8 +2210,8 @@ function renderProgressGrid() {
             let bAnswers = typeof b.student_answers === 'string' ? JSON.parse(b.student_answers || '{}') : (b.student_answers || {});
             let aCorrect = 0, bCorrect = 0;
             currentProgressQuestions.forEach(q => {
-                if (aAnswers[q.id]?.isCorrect === true) aCorrect++;
-                if (bAnswers[q.id]?.isCorrect === true) bCorrect++;
+                aCorrect += creditOf(aAnswers[q.id]);
+                bCorrect += creditOf(bAnswers[q.id]);
             });
             const totalQ = currentProgressQuestions.length || 1;
             const aScore = (aCorrect / totalQ) * 100;
@@ -2091,6 +2237,7 @@ function renderProgressGrid() {
             Q${i+1} (${typeLabel})<br>
             <span style="font-size:0.75rem; font-weight:normal; color:#666;">@ ${q.trigger_second}s</span>
             <button onclick="showQuestionPreview(${i})" style="margin-left: 6px; background: none; border: 1px solid #0079D3; color: #0079D3; border-radius: 50%; width: 20px; height: 20px; cursor: pointer; font-size: 0.75rem; line-height: 1; padding: 0;" title="View full question">?</button>
+            ${(q.question_type || 'open') === 'open' ? `<br><button onclick="openAIGrader(${i})" style="margin-top:4px; background:#6a1b9a; color:#fff; border:none; border-radius:4px; cursor:pointer; font-size:0.75rem; padding:3px 8px;" title="Grade this question's answers with Claude">🤖 AI Grade</button>` : ''}
         </th>`;
     });
     headerHtml += `</tr>`;
@@ -2108,12 +2255,9 @@ function renderProgressGrid() {
         let correctCount = 0;
         let totalQuestions = currentProgressQuestions.length; 
         
-        currentProgressQuestions.forEach(q => {
-            let ansData = answers[q.id];
-            if (ansData && ansData.isCorrect === true) correctCount++;
-        });
+        currentProgressQuestions.forEach(q => { correctCount += creditOf(answers[q.id]); });
         
-        let scoreText = totalQuestions > 0 ? `${Math.round((correctCount/totalQuestions)*100)}% (${correctCount}/${totalQuestions})` : 'N/A';
+        let scoreText = totalQuestions > 0 ? `${Math.round((correctCount/totalQuestions)*100)}% (${fmtPts(correctCount)}/${totalQuestions})` : 'N/A';
         let reachedText = formatTime(p.furthest_second || 0);
         let timeSpentText = formatTime(p.total_session_seconds || 0);
 
@@ -2140,6 +2284,7 @@ function renderProgressGrid() {
             } else {
                 let bgColor = '#fff3e0'; 
                 if (ansData.isCorrect === true) bgColor = '#e8f5e9'; 
+                else if (ansData.isCorrect === 'partial') bgColor = '#fff9c4';
                 else if (ansData.isCorrect === false) bgColor = '#ffebee'; 
 
                 let ansText = '';
@@ -2155,12 +2300,14 @@ function renderProgressGrid() {
                 if ((q.question_type || 'open') === 'open') {
                     gradingButtons = `<div style="margin-top: 8px; display:flex; gap: 5px;">
                         <button onclick="gradeAnswer('${safeEmail}', ${p.assignment_id}, ${q.id}, true)" style="background:#1e8e3e; color:white; border:none; border-radius:3px; cursor:pointer; font-size:0.75rem; padding:4px 8px;">✅ Correct</button>
+                        <button onclick="gradeAnswer('${safeEmail}', ${p.assignment_id}, ${q.id}, 'partial')" style="background:#f9a825; color:#000; border:none; border-radius:3px; cursor:pointer; font-size:0.75rem; padding:4px 8px;">½ Partial</button>
                         <button onclick="gradeAnswer('${safeEmail}', ${p.assignment_id}, ${q.id}, false)" style="background:#c62828; color:white; border:none; border-radius:3px; cursor:pointer; font-size:0.75rem; padding:4px 8px;">❌ Incorrect</button>
                     </div>`;
                 }
 
                 bodyHtml += `<td style="background-color: ${bgColor}; white-space: normal; word-wrap: break-word;">
                     <div style="font-size: 0.9rem;">${ansText}</div>
+                    ${ansData.feedback ? `<div style="font-size:0.78rem; color:#555; font-style:italic; margin-top:6px;">💬 ${escapeHTML(ansData.feedback)}</div>` : ''}
                     ${gradingButtons}
                 </td>`;
             }
@@ -2176,8 +2323,10 @@ window.gradeAnswer = async function(email, assignId, questionId, isCorrect) {
     let answers = typeof pRow.student_answers === 'string' ? JSON.parse(pRow.student_answers || '{}') : (pRow.student_answers || {});
     if (!answers[questionId]) answers[questionId] = {};
     answers[questionId].isCorrect = isCorrect;
+    answers[questionId].credit = isCorrect === true ? 1 : (isCorrect === 'partial' ? 0.5 : 0);
     pRow.student_answers = answers; 
-    await sb.from('classcast_progress').update({ student_answers: answers }).eq('student_email', email).eq('assignment_id', assignId);
+    const { error } = await sb.from('classcast_progress').update({ student_answers: answers }).eq('student_email', email).eq('assignment_id', assignId);
+    if (error) alert("Grade did not save: " + error.message);
     renderProgressGrid(); 
 };
 
@@ -2196,12 +2345,9 @@ window.exportStudentData = async function() {
         let answers = typeof p.student_answers === 'string' ? JSON.parse(p.student_answers || '{}') : (p.student_answers || {});
         let correctCount = 0; let totalQuestions = currentProgressQuestions.length; 
         
-        currentProgressQuestions.forEach(q => {
-            let ansData = answers[q.id];
-            if (ansData && ansData.isCorrect === true) correctCount++;
-        });
+        currentProgressQuestions.forEach(q => { correctCount += creditOf(answers[q.id]); });
         
-        let rawScore = totalQuestions > 0 ? `${correctCount}/${totalQuestions}` : 'N/A';
+        let rawScore = totalQuestions > 0 ? `${fmtPts(correctCount)}/${totalQuestions}` : 'N/A';
         let percentScore = totalQuestions > 0 ? `${Math.round((correctCount/totalQuestions)*100)}%` : 'N/A';
         let reachedText = formatTime(p.furthest_second || 0);
         let timeSpentText = formatTime(p.total_session_seconds || 0);
@@ -2223,7 +2369,8 @@ window.exportStudentData = async function() {
                     ansText = letter ? `${letter.toUpperCase()}: ${opts[letter] || ''}` : 'No Answer';
                 } else ansText = Array.isArray(ansData.answer) ? ansData.answer.join(', ') : (ansData.answer || '');
                 
-                let gradeStr = ansData.isCorrect === true ? ' [Correct]' : (ansData.isCorrect === false ? ' [Incorrect]' : ' [Ungraded]');
+                let gradeStr = ansData.isCorrect === true ? ' [Correct]' : (ansData.isCorrect === 'partial' ? ' [Partial]' : (ansData.isCorrect === false ? ' [Incorrect]' : ' [Ungraded]'));
+                if (ansData.feedback) gradeStr += ` Feedback: ${ansData.feedback}`;
                 csv += `,"${String(ansText).replace(/"/g, '""')}${gradeStr}"`;
             }
         });
@@ -3203,3 +3350,306 @@ style.textContent = `
     }
 `;
 document.head.appendChild(style);
+
+
+// ================= AI GRADING (copy to Claude, paste results back) =================
+// Only answer text goes into the prompt, numbered R1, R2... Names and emails never leave ClassCast.
+
+function hasReleasedFeedback(prog) {
+    let a = prog.student_answers;
+    if (typeof a === 'string') { try { a = JSON.parse(a); } catch (e) { return false; } }
+    return Object.values(a || {}).some(x => x && x.feedback && x.feedbackReleased);
+}
+
+window.showStudentFeedback = async function(assignId) {
+    const prog = (window._studentProgressCache || []).find(p => p.assignment_id === assignId);
+    const assign = (window._studentAssignCache || []).find(a => a.id === assignId);
+    if (!prog) return;
+    let answers = prog.student_answers;
+    if (typeof answers === 'string') { try { answers = JSON.parse(answers); } catch (e) { answers = {}; } }
+    const { data: qs } = await sb.from('classcast_questions').select('id, question_text, question_type, trigger_second').eq('assignment_id', assignId).order('trigger_second');
+    const items = (qs || []).filter(q => answers[q.id] && answers[q.id].feedback && answers[q.id].feedbackReleased).map((q, i) => {
+        const a = answers[q.id];
+        const label = a.isCorrect === true ? '✅ Full credit' : a.isCorrect === 'partial' ? '🟡 Partial credit' : a.isCorrect === false ? '❌ No credit' : '';
+        return `<div style="border:1px solid #e0e0e0; border-radius:8px; padding:12px; margin-bottom:10px;">
+            <div style="font-weight:bold; margin-bottom:6px;">${escapeHTML(q.question_text)}</div>
+            <div style="font-size:0.9rem; color:#444; margin-bottom:6px;"><b>Your answer:</b> ${escapeHTML(Array.isArray(a.answer) ? a.answer.join(', ') : a.answer)}</div>
+            <div style="font-size:0.85rem; margin-bottom:4px;">${label}</div>
+            <div style="font-size:0.9rem; background:#f3e5f5; padding:8px; border-radius:6px;">💬 ${escapeHTML(a.feedback)}</div>
+        </div>`;
+    }).join('');
+    showAIModal(`<h3 style="margin-top:0;">💬 Feedback: ${escapeHTML(assign ? assign.title : '')}</h3>${items || '<p>No feedback yet.</p>'}
+        <div style="text-align:right;"><button class="action-btn" onclick="closeAIModal()">Close</button></div>`);
+};
+
+function showAIModal(innerHtml, wide) {
+    closeAIModal();
+    const ov = document.createElement('div');
+    ov.id = 'aiGradeModal';
+    ov.style.cssText = 'position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:6000; display:flex; align-items:center; justify-content:center; padding:16px;';
+    ov.innerHTML = `<div style="background:#fff; border-radius:10px; width:min(${wide ? 1000 : 700}px, 100%); max-height:92vh; overflow:auto; padding:20px; box-shadow:0 10px 30px rgba(0,0,0,0.3);">${innerHtml}</div>`;
+    ov.addEventListener('keydown', e => { if (e.key === 'Escape') closeAIModal(); });
+    document.body.appendChild(ov);
+    return ov;
+}
+window.closeAIModal = function() { const m = document.getElementById('aiGradeModal'); if (m) m.remove(); };
+
+let aiGradeSession = null; // { qIndex, question, items: [{n, email, name, answer}], settings }
+
+window.openAIGrader = function(qIndex) {
+    const q = currentProgressQuestions[qIndex];
+    if (!q) return;
+    const saved = (() => { try { return JSON.parse(localStorage.getItem('aiRubric_' + q.id) || '{}'); } catch (e) { return {}; } })();
+    showAIModal(`
+        <h3 style="margin:0 0 4px 0;">🤖 AI Grade: Q${qIndex + 1}</h3>
+        <p style="margin:0 0 14px 0; color:#444;">${escapeHTML(q.question_text)}</p>
+
+        <label style="font-weight:bold;">Key points you're looking for</label>
+        <textarea id="aiKeyPoints" rows="4" style="width:100%; padding:8px; margin:4px 0 12px 0; font-family:inherit;" placeholder="One per line, e.g.&#10;Colonists had no representatives in Parliament&#10;Taxes were passed without their consent">${escapeHTML(saved.keyPoints || '')}</textarea>
+
+        <label style="font-weight:bold;">Sample answer (optional)</label>
+        <textarea id="aiSample" rows="3" style="width:100%; padding:8px; margin:4px 0 12px 0; font-family:inherit;" placeholder="What a full-credit answer could look like">${escapeHTML(saved.sample || '')}</textarea>
+
+        <label style="font-weight:bold;">How strict?</label>
+        <div style="display:flex; gap:16px; flex-wrap:wrap; margin:6px 0 12px 0;">
+            ${['lenient', 'standard', 'strict'].map(v => `<label style="cursor:pointer;"><input type="radio" name="aiStrict" value="${v}" ${(saved.strictness || 'standard') === v ? 'checked' : ''}> ${v === 'lenient' ? 'Lenient: main idea + real effort' : v === 'standard' ? 'Standard: most key points' : 'Strict: all key points, accurate'}</label>`).join('')}
+        </div>
+
+        <label style="cursor:pointer; display:block; margin-bottom:14px;"><input type="checkbox" id="aiOnlyUngraded" checked> Only answers that haven't been graded yet</label>
+
+        <div style="display:flex; gap:10px; justify-content:flex-end;">
+            <button class="danger-btn" onclick="closeAIModal()">Cancel</button>
+            <button class="action-btn" style="background:#6a1b9a;" onclick="buildAIPrompt(${qIndex})">Next: Build Prompt ▶</button>
+        </div>`);
+    setTimeout(() => document.getElementById('aiKeyPoints')?.focus(), 50);
+};
+
+function scrubForAI(text, name, email) {
+    let t = String(text || '');
+    if (email) t = t.split(email).join('[student]');
+    t = t.replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[email]');
+    if (name) name.split(/\s+/).filter(w => w.length >= 3).forEach(w => {
+        t = t.replace(new RegExp('\\b' + w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'gi'), '[name]');
+    });
+    return t;
+}
+
+window.buildAIPrompt = function(qIndex) {
+    const q = currentProgressQuestions[qIndex];
+    const keyPoints = document.getElementById('aiKeyPoints').value.trim();
+    const sample = document.getElementById('aiSample').value.trim();
+    const strictness = (document.querySelector('input[name="aiStrict"]:checked') || {}).value || 'standard';
+    const onlyUngraded = document.getElementById('aiOnlyUngraded').checked;
+    if (!keyPoints && !sample) return alert('Add key points, a sample answer, or both so Claude knows what to look for.');
+    try { localStorage.setItem('aiRubric_' + q.id, JSON.stringify({ keyPoints, sample, strictness })); } catch (e) {}
+
+    const items = [];
+    currentProgressData.forEach(p => {
+        let answers = typeof p.student_answers === 'string' ? JSON.parse(p.student_answers || '{}') : (p.student_answers || {});
+        const a = answers[q.id];
+        if (!a || a.answer === undefined || a.answer === null || String(a.answer).trim() === '') return;
+        if (onlyUngraded && a.isCorrect !== null && a.isCorrect !== undefined) return;
+        const name = (window.currentRosterMap || {})[p.student_email] || '';
+        items.push({ email: p.student_email, assignId: p.assignment_id, name, answer: String(a.answer) });
+    });
+    if (items.length === 0) return alert(onlyUngraded ? 'Every answer to this question is already graded. Uncheck "Only answers that haven\'t been graded yet" to regrade.' : 'No answers to grade yet.');
+    // Shuffle so response numbers don't follow roster order
+    for (let i = items.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [items[i], items[j]] = [items[j], items[i]]; }
+    items.forEach((it, i) => it.n = i + 1);
+
+    const strictText = {
+        lenient: 'LENIENT. Give full credit if the response shows the main idea and genuine effort, even if it is incomplete or imprecise. Give partial credit for a relevant attempt with a real misunderstanding. No credit only for blank, off-topic, or nonsense responses.',
+        standard: 'STANDARD. Full credit if the response covers most of the key points accurately. Partial credit if it gets some key points or the general idea but misses important parts or has an error. No credit if it is inaccurate, off-topic, or too vague to show understanding.',
+        strict: 'STRICT. Full credit only if the response covers all key points accurately and clearly. Partial credit if it covers at least one key point accurately. No credit otherwise.'
+    }[strictness];
+
+    const prompt = `You are helping an 8th grade Civics teacher grade short open-ended answers. Grade each student response independently.
+
+QUESTION:
+${q.question_text}
+
+${keyPoints ? `KEY POINTS THE TEACHER IS LOOKING FOR:\n${keyPoints}\n\n` : ''}${sample ? `SAMPLE FULL-CREDIT ANSWER:\n${sample}\n\n` : ''}GRADING STANDARD: ${strictText}
+
+Ignore spelling, grammar and capitalization unless they make the meaning unclear. Judge the ideas, not the writing style.
+
+FEEDBACK: For each response write one short sentence (under 25 words) addressed to the student ("You..."), at an 8th grade reading level. Be encouraging and specific: name what they got right or the key idea they missed.
+
+STUDENT RESPONSES:
+${items.map(it => `R${it.n}: ${scrubForAI(it.answer, it.name, it.email).replace(/\s+/g, ' ').trim()}`).join('\n')}
+
+Reply with ONLY a JSON array inside one code block, one object per response, in order, nothing else:
+\`\`\`json
+[{"r": 1, "credit": "full", "feedback": "..."}]
+\`\`\`
+"credit" must be exactly "full", "partial", or "none".`;
+
+    aiGradeSession = { qIndex, question: q, items, settings: { strictness } };
+
+    showAIModal(`
+        <h3 style="margin:0 0 6px 0;">🤖 Step 1: Copy the prompt into Claude</h3>
+        <p style="margin:0 0 10px 0; color:#444; font-size:0.9rem;">${items.length} answer${items.length === 1 ? '' : 's'}, numbered R1–R${items.length}. No names or emails are included.</p>
+        <textarea id="aiPromptText" readonly rows="10" style="width:100%; font-family:monospace; font-size:0.8rem; padding:8px;">${escapeHTML(prompt)}</textarea>
+        <div style="display:flex; gap:10px; margin:8px 0 18px 0; flex-wrap:wrap;">
+            <button class="action-btn" style="background:#6a1b9a;" id="aiCopyBtn" onclick="copyAIPrompt()">📋 Copy Prompt</button>
+            <a class="action-btn" href="https://claude.ai/new" target="_blank" rel="noopener" style="text-decoration:none; background:#d97757;">Open Claude ↗</a>
+        </div>
+
+        <h3 style="margin:0 0 6px 0;">Step 2: Paste Claude's reply here</h3>
+        <textarea id="aiResultText" rows="7" style="width:100%; font-family:monospace; font-size:0.8rem; padding:8px;" placeholder="Paste Claude's whole reply. The JSON block is found automatically."></textarea>
+        <div style="display:flex; gap:10px; justify-content:space-between; margin-top:10px;">
+            <button class="danger-btn" onclick="openAIGrader(${qIndex})">◀ Back</button>
+            <div style="display:flex; gap:10px;">
+                <button class="danger-btn" onclick="closeAIModal()">Cancel</button>
+                <button class="action-btn" style="background:#1e8e3e;" onclick="parseAIResults()">Next: Review Grades ▶</button>
+            </div>
+        </div>`, true);
+};
+
+window.copyAIPrompt = async function() {
+    const ta = document.getElementById('aiPromptText');
+    try { await navigator.clipboard.writeText(ta.value); }
+    catch (e) { ta.removeAttribute('readonly'); ta.select(); document.execCommand('copy'); ta.setAttribute('readonly', ''); }
+    const b = document.getElementById('aiCopyBtn'); if (b) { b.innerText = '✅ Copied!'; setTimeout(() => b.innerText = '📋 Copy Prompt', 1500); }
+};
+
+window.parseAIResults = function() {
+    if (!aiGradeSession) return;
+    const raw = document.getElementById('aiResultText').value;
+    let arr = null;
+    const start = raw.indexOf('['), end = raw.lastIndexOf(']');
+    if (start !== -1 && end > start) { try { arr = JSON.parse(raw.slice(start, end + 1)); } catch (e) {} }
+    if (!Array.isArray(arr)) return alert("Couldn't find the results in what you pasted. Make sure you copied Claude's whole reply, including the part in [ square brackets ].");
+
+    const byN = {};
+    arr.forEach(o => { const n = parseInt(String(o.r ?? o.R ?? o.response ?? '').replace(/\D/g, '')); if (n) byN[n] = o; });
+    const missing = aiGradeSession.items.filter(it => !byN[it.n]).map(it => 'R' + it.n);
+
+    const rows = aiGradeSession.items.map(it => {
+        const o = byN[it.n] || {};
+        const c = String(o.credit || '').toLowerCase();
+        const credit = c.startsWith('full') ? 'full' : c.startsWith('part') ? 'partial' : c.startsWith('no') || c === '0' ? 'none' : '';
+        it.suggested = credit; it.feedback = String(o.feedback || '');
+        const nm = it.name || it.email.split('@')[0];
+        return `<tr data-n="${it.n}">
+            <td style="padding:6px; vertical-align:top; white-space:nowrap;"><b>${escapeHTML(nm)}</b></td>
+            <td style="padding:6px; vertical-align:top; font-size:0.85rem; max-width:320px;">${escapeHTML(it.answer)}</td>
+            <td style="padding:6px; vertical-align:top;">
+                <select class="ai-credit" style="padding:4px;">
+                    <option value="" ${credit === '' ? 'selected' : ''}>— skip —</option>
+                    <option value="full" ${credit === 'full' ? 'selected' : ''}>✅ Full</option>
+                    <option value="partial" ${credit === 'partial' ? 'selected' : ''}>🟡 Partial</option>
+                    <option value="none" ${credit === 'none' ? 'selected' : ''}>❌ None</option>
+                </select>
+            </td>
+            <td style="padding:6px; vertical-align:top;"><textarea class="ai-fb" rows="2" style="width:100%; min-width:220px; font-size:0.8rem; font-family:inherit;">${escapeHTML(it.feedback)}</textarea></td>
+        </tr>`;
+    }).join('');
+
+    const counts = { full: 0, partial: 0, none: 0 };
+    aiGradeSession.items.forEach(it => { if (counts[it.suggested] !== undefined) counts[it.suggested]++; });
+
+    showAIModal(`
+        <h3 style="margin:0 0 6px 0;">🤖 Step 3: Review and approve</h3>
+        <p style="margin:0 0 10px 0; font-size:0.9rem; color:#444;">Claude suggested <b>${counts.full}</b> full, <b>${counts.partial}</b> partial, <b>${counts.none}</b> none. Change anything you disagree with. Nothing is saved until you click Approve. Students see the feedback after you approve.</p>
+        ${missing.length ? `<p style="color:#c62828; font-size:0.85rem;">⚠️ No result for ${missing.join(', ')}. Those are set to "skip" and stay ungraded.</p>` : ''}
+        <div style="overflow:auto; max-height:60vh; border:1px solid #ddd; border-radius:6px;">
+            <table style="width:100%; border-collapse:collapse;">
+                <thead><tr style="background:#f5f5f5; position:sticky; top:0;"><th style="padding:6px; text-align:left;">Student</th><th style="padding:6px; text-align:left;">Answer</th><th style="padding:6px; text-align:left;">Credit</th><th style="padding:6px; text-align:left;">Feedback (students see this)</th></tr></thead>
+                <tbody id="aiReviewBody">${rows}</tbody>
+            </table>
+        </div>
+        <div style="display:flex; gap:10px; justify-content:space-between; margin-top:12px;">
+            <button class="danger-btn" onclick="buildAIPromptBack()">◀ Back</button>
+            <div style="display:flex; gap:10px;">
+                <button class="danger-btn" onclick="closeAIModal()">Cancel</button>
+                <button class="action-btn" id="aiApproveBtn" style="background:#1e8e3e;" onclick="approveAIGrades()">✔ Approve & Save</button>
+            </div>
+        </div>`, true);
+};
+
+window.buildAIPromptBack = function() {
+    // Re-open step 2 with the same numbering, so a re-paste still matches
+    const s = aiGradeSession; if (!s) return;
+    const keep = s.items;
+    openAIGrader(s.qIndex);
+};
+
+window.approveAIGrades = async function() {
+    const s = aiGradeSession; if (!s) return;
+    const btn = document.getElementById('aiApproveBtn'); btn.disabled = true; btn.innerText = 'Saving...';
+    const decisions = [];
+    document.querySelectorAll('#aiReviewBody tr').forEach(tr => {
+        const n = parseInt(tr.dataset.n);
+        const credit = tr.querySelector('.ai-credit').value;
+        const feedback = tr.querySelector('.ai-fb').value.trim();
+        const it = s.items.find(x => x.n === n);
+        if (it && credit) decisions.push({ it, credit, feedback });
+    });
+    if (!decisions.length) { btn.disabled = false; btn.innerText = '✔ Approve & Save'; return alert('Nothing to save. Every row is set to skip.'); }
+
+    let saved = 0; const failed = [];
+    for (const d of decisions) {
+        const pRow = currentProgressData.find(p => p.student_email === d.it.email && p.assignment_id === d.it.assignId);
+        if (!pRow) { failed.push(d.it.name || d.it.email); continue; }
+        // Re-read the latest row so a student still working doesn't lose newer answers
+        const { data: fresh } = await sb.from('classcast_progress').select('student_answers').eq('student_email', d.it.email).eq('assignment_id', d.it.assignId).single();
+        let answers = fresh ? fresh.student_answers : pRow.student_answers;
+        if (typeof answers === 'string') { try { answers = JSON.parse(answers || '{}'); } catch (e) { answers = {}; } }
+        answers = answers || {};
+        const qid = s.question.id;
+        if (!answers[qid]) answers[qid] = { answer: d.it.answer, type: 'open' };
+        answers[qid].isCorrect = d.credit === 'full' ? true : d.credit === 'partial' ? 'partial' : false;
+        answers[qid].credit = d.credit === 'full' ? 1 : d.credit === 'partial' ? 0.5 : 0;
+        answers[qid].feedback = d.feedback;
+        answers[qid].feedbackReleased = !!d.feedback;
+        answers[qid].gradedBy = 'ai-reviewed';
+        const { error } = await sb.from('classcast_progress').update({ student_answers: answers }).eq('student_email', d.it.email).eq('assignment_id', d.it.assignId);
+        if (error) failed.push(d.it.name || d.it.email); else { pRow.student_answers = answers; saved++; }
+    }
+    closeAIModal();
+    aiGradeSession = null;
+    renderProgressGrid();
+    alert(`Saved ${saved} grade${saved === 1 ? '' : 's'}.` + (failed.length ? `\n\nCould not save: ${failed.join(', ')}` : ''));
+};
+
+
+// ================= LIVE SETTINGS, TEMPLATE LINKS =================
+// Changes ONLY this one setting. Questions, audio and student progress are untouched.
+window.toggleAssignmentSetting = async function(id, field, value) {
+    if (!['allow_speed', 'allow_skip_ahead'].includes(field)) return;
+    const { error } = await sb.from('classcast_assignments').update({ [field]: value }).eq('id', id);
+    if (error) return alert("Could not change the setting: " + error.message);
+    loadTeacherAssignments();
+};
+
+function templateLinkFor(id) {
+    return location.origin + location.pathname + '?template=' + encodeURIComponent(id);
+}
+window.copyTemplateLink = async function(id) {
+    const url = templateLinkFor(id);
+    try { await navigator.clipboard.writeText(url); alert("Template link copied:\n\n" + url + "\n\nPaste it into your plans. Opening it (signed in as a teacher) makes a fresh draft copy, ready to assign."); }
+    catch (e) { prompt("Copy this template link:", url); }
+};
+
+// Opening ...ClassCast/?template=ID as a teacher makes a fresh draft from that template
+async function handleTemplateLinkOnLoad() {
+    const params = new URLSearchParams(location.search);
+    const tId = params.get('template');
+    if (!tId) return;
+    history.replaceState(null, '', location.pathname); // so a refresh doesn't copy it again
+    if (!userPerms.isTeacher) return alert("That's a teacher template link. Sign in with a teacher account to use it.");
+    const { data: t } = await sb.from('classcast_assignments').select('id, title').eq('id', tId).maybeSingle();
+    if (!t) return alert("That template couldn't be found. It may have been deleted.");
+    if (!confirm(`Make a new draft from the template "${t.title}"?\n\nYou'll pick this year's classes and dates, then publish.`)) return;
+    if (typeof window.switchAdminPanel === 'function') { try { window.switchAdminPanel('admin-assignments'); } catch (e) {} }
+    await copyAssignment(t.id);
+}
+(function waitForTeacherThenHandleTemplate() {
+    if (!new URLSearchParams(location.search).get('template')) return;
+    let tries = 0;
+    const iv = setInterval(() => {
+        tries++;
+        if (sb && currentUser && (userPerms.isTeacher || tries > 40)) { clearInterval(iv); handleTemplateLinkOnLoad(); }
+        if (tries > 60) clearInterval(iv);
+    }, 250);
+})();
