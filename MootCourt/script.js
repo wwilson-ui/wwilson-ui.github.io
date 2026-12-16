@@ -269,14 +269,16 @@ function refresh() {
     </div>`;
     }
 
-    // ── PAGE 3: Parties & Table of Authorities ─────────────────────────────
+    // ── PAGES 3–4: Parties, then Table of Authorities (separate sheets) ─────
     html += `
     <div class="paper">
         <div class="section-header">Parties to the Proceeding</div>
         <p><strong>Petitioner${data.petitioners.filter(p=>p.trim()).length>1?'s':''}:</strong> ${petitionersList}</p>
         <p><strong>Respondent${data.respondents.filter(r=>r.trim()).length>1?'s':''}:</strong> ${respondentsList}</p>
+    </div>
 
-        <div class="section-header" style="margin-top:30px;">Table of Authorities</div>
+    <div class="paper">
+        <div class="section-header">Table of Authorities</div>
         <p style="font-weight:bold;margin-top:15px;border-bottom:1pt solid black;padding-bottom:4px;">Cases</p>`;
 
     const casesArr = data.cases.filter(c => c.trim());
@@ -458,9 +460,24 @@ async function loadUserProjects() {
             const option = document.createElement('option');
             option.value = p.id;
             option.textContent = p.title;
+            option.title = p.title;
             select.appendChild(option);
         });
+        select.onchange = showSelectedProjectName;
+        showSelectedProjectName();
     }
+}
+
+// Shows the full name of the chosen project under the picker,
+// since a dropdown can't wrap a long title.
+function showSelectedProjectName() {
+    const select = document.getElementById('cloud-projects');
+    const label  = document.getElementById('cloud-project-name');
+    if (!select) return;
+    const o = select.options[select.selectedIndex];
+    const name = o && o.value ? o.textContent : '';
+    select.title = name;
+    if (label) { label.textContent = name; label.hidden = !name; }
 }
 
 window.saveToCloud = async function () {
@@ -575,7 +592,7 @@ window.deleteSelectedProject = async function () {
     if (error) {
         alert('Error deleting: ' + error.message);
     } else {
-        document.getElementById('cloud-projects').value = '';
+        document.getElementById('cloud-projects').value = ''; showSelectedProjectName();
         alert('✅ Project deleted');
         loadUserProjects();
     }
