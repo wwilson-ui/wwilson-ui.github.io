@@ -116,6 +116,26 @@
             font-size: 0.9rem;
             min-width: 50px;
         }
+
+        /* ===== PHONES (laptops and Chromebooks are wider than this, so they don't change) ===== */
+        @media (max-width: 760px) {
+            .navbar { padding: 0.5rem 0.75rem; height: auto; min-height: 56px; flex-wrap: wrap; gap: 6px; }
+            .app-container { margin: 12px auto; padding: 0 10px; }
+            .admin-layout { flex-direction: column; gap: 12px; align-items: stretch; }
+            .admin-sidebar { width: auto; }
+            .card { padding: 16px; }
+            /* Player: buttons + times on one row, the progress bar full-width underneath */
+            .player-controls { flex-wrap: wrap; border-radius: 16px; padding: 12px 14px; gap: 10px; margin: 14px 0; }
+            #audioScrubber { order: 10; flex: 1 1 100% !important; margin: 2px 0 !important; }
+            #speedToggleBtn { margin-left: auto; }
+            .question-modal { padding: 16px; margin: 16px 0; }
+            .question-header { flex-wrap: wrap; gap: 10px; }
+            .question-text { font-size: 1.1rem; }
+            #studentDashboard > div[style*="space-between"], #studentDashboard div[style*="justify-content:space-between"] { flex-wrap: wrap; gap: 10px; }
+            #activeAssignmentTitle { font-size: 1.25rem !important; }
+            table { display: block; overflow-x: auto; }
+            #aiGradeModal > div, #waveQEditor > div { padding: 14px !important; }
+        }
     </style>
 </head>
 <body>

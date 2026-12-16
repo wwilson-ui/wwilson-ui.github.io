@@ -208,7 +208,7 @@ function refresh() {
 
     const projectTitle  = document.getElementById('projectTitle')?.value  || '';
     const briefType     = document.getElementById('briefType')?.value      || 'Petitioner';
-    const courtTerm     = document.getElementById('courtTerm')?.value      || 'October Term 2025';
+    const courtTerm     = document.getElementById('courtTerm')?.value      || currentCourtTerm();
     const docketNum     = document.getElementById('docketNum')?.value      || 'No. XX-XXXX';
     const lowerCourt    = document.getElementById('lowerCourt')?.value     || 'United States District Court';
     const firmName      = document.getElementById('firmName')?.value       || '[Law Firm Name]';
@@ -336,8 +336,95 @@ function refresh() {
     }
 
     target.innerHTML = html;
+    paginateBrief(target);
     updateCaseBriefLink();
 }
+
+// "October Term 2026" runs from October 2026 through the following summer
+function currentCourtTerm() {
+    const d = new Date();
+    return 'October Term ' + (d.getMonth() >= 9 ? d.getFullYear() : d.getFullYear() - 1);
+}
+
+// ─── PAGINATION ──────────────────────────────────────────────────────────────
+// Every .paper is exactly one 8.5x11 sheet. Anything that doesn't fit flows onto a
+// continuation sheet (with full margins), so the preview, Direct Print and the PDF all match.
+function paperOverflows(page) { return page.scrollHeight > page.clientHeight + 1; }
+
+function paginateBrief(target) {
+    if (!target) return;
+    let page = target.querySelector('.paper');
+    let guard = 0;
+    while (page && guard++ < 200) {
+        if (paperOverflows(page)) splitPaper(page);
+        page = page.nextElementSibling;
+    }
+}
+
+function splitPaper(page) {
+    const next = document.createElement('div');
+    next.className = 'paper paper-continued';
+    page.after(next);
+
+    // 1. Move whole blocks off the bottom until the sheet fits
+    while (paperOverflows(page) && page.children.length > 1) {
+        next.insertBefore(page.lastElementChild, next.firstChild);
+    }
+    // A single block taller than a page: move it too, then fill back word by word
+    if (paperOverflows(page) && page.children.length === 1) {
+        next.insertBefore(page.lastElementChild, next.firstChild);
+    }
+
+    // 2. Fill the leftover space on this sheet with the start of the next paragraph
+    const first = next.firstElementChild;
+    if (first && /^(P|DIV)$/.test(first.tagName) && !first.classList.contains('section-header') && !paperOverflows(page)) {
+        fillFromBlock(page, first);
+    }
+
+    // 3. Never leave a heading stranded at the bottom of a sheet
+    const last = page.lastElementChild;
+    if (last && last.classList.contains('section-header') && page.children.length > 1) {
+        next.insertBefore(last, next.firstChild);
+    }
+    if (!next.childNodes.length) next.remove();
+}
+
+// Move as much of `src` (a paragraph) onto `page` as fits; the rest stays on the next sheet
+function fillFromBlock(page, src) {
+    const dst = src.cloneNode(false);
+    dst.removeAttribute('id');
+    page.appendChild(dst);
+    while (src.firstChild) {
+        const node = src.firstChild;
+        dst.appendChild(node);
+        if (!paperOverflows(page)) continue;
+        src.insertBefore(node, src.firstChild);       // didn't fit: put it back
+        if (node.nodeType === Node.TEXT_NODE) {        // split the text at the last word that fits
+            const parts = node.textContent.split(/(\s+)/);
+            const probe = document.createTextNode('');
+            dst.appendChild(probe);
+            let lo = 0, hi = parts.length;
+            while (lo < hi) {
+                const mid = Math.ceil((lo + hi) / 2);
+                probe.textContent = parts.slice(0, mid).join('');
+                if (paperOverflows(page)) hi = mid - 1; else lo = mid;
+            }
+            probe.textContent = parts.slice(0, lo).join('');
+            node.textContent = parts.slice(lo).join('').replace(/^\s+/, '');
+            if (!probe.textContent) probe.remove();
+        }
+        break;
+    }
+    while (src.firstChild && (src.firstChild.nodeName === 'BR' || (src.firstChild.nodeType === Node.TEXT_NODE && !src.firstChild.textContent.trim()))) {
+        src.removeChild(src.firstChild);
+    }
+    if (!dst.textContent.trim()) dst.remove();
+    if (!src.childNodes.length) src.remove();
+    else { src.style.textIndent = '0'; }
+}
+
+// Re-check page breaks right before printing (fonts or window size may have changed)
+window.addEventListener('beforeprint', () => { if (typeof refresh === 'function') refresh(); });
 
 window.refresh = refresh;
 
@@ -689,49 +776,33 @@ window.deleteDocketCase = async function (caseName) {
 };
 
 // ─── PDF & PRINT ─────────────────────────────────────────────────────────────
-window.downloadPDF = async function () {
-    const element = document.getElementById('render-target');
-    element.classList.add('pdf-export');
-
-    const opt = {
-        margin:      0, // Fixes double margins (relies on your HTML's 1in padding instead)
-        filename:    (document.getElementById('projectTitle').value || 'scotus-brief') + '.pdf',
-        image:       { type: 'jpeg', quality: 0.98 },
-        html2canvas: { scale: 2, useCORS: true, letterRendering: true },
-        jsPDF:       { unit: 'in', format: 'letter', orientation: 'portrait' },
-        // THE FIX: Break before every .paper, EXCEPT the very first one!
-        pagebreak:   { mode: 'avoid-all', before: '.paper:not(:first-child)' } 
-    };
-
+// Builds the PDF one sheet at a time: exactly one PDF page per .paper, no blank or merged pages.
+async function buildBriefPdf() {
+    refresh();
+    if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    const target = document.getElementById('render-target');
+    const pages = Array.from(target.querySelectorAll(':scope > .paper'));
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ unit: 'in', format: 'letter', orientation: 'portrait' });
+    target.classList.add('pdf-export');
     try {
-        await html2pdf().from(element).set(opt).save();
-    } catch (err) {
-        alert('PDF generation error: ' + err.message);
+        for (let i = 0; i < pages.length; i++) {
+            const canvas = await html2canvas(pages[i], { scale: 2, useCORS: true, backgroundColor: '#ffffff', logging: false });
+            if (i > 0) doc.addPage('letter', 'portrait');
+            doc.addImage(canvas.toDataURL('image/jpeg', 0.95), 'JPEG', 0, 0, 8.5, 11);
+        }
     } finally {
-        element.classList.remove('pdf-export');
+        target.classList.remove('pdf-export');
     }
-};
+    return doc;
+}
 
-// ─── PDF & PRINT ─────────────────────────────────────────────────────────────
 window.downloadPDF = async function () {
-    const element = document.getElementById('render-target');
-    element.classList.add('pdf-export');
-
-    const opt = {
-        margin:      0, // HTML padding acts as our margin! Maps 1:1 perfectly.
-        filename:    (document.getElementById('projectTitle').value || 'scotus-brief') + '.pdf',
-        image:       { type: 'jpeg', quality: 0.98 },
-        html2canvas: { scale: 2, useCORS: true, letterRendering: true },
-        jsPDF:       { unit: 'in', format: 'letter', orientation: 'portrait' },
-        pagebreak:   { mode: 'css' } // Let CSS handle the page breaks to prevent blank Page 1
-    };
-
     try {
-        await html2pdf().from(element).set(opt).save();
+        const doc = await buildBriefPdf();
+        doc.save((document.getElementById('projectTitle').value || 'scotus-brief') + '.pdf');
     } catch (err) {
         alert('PDF generation error: ' + err.message);
-    } finally {
-        element.classList.remove('pdf-export');
     }
 };
 
@@ -749,21 +820,9 @@ window.submitToCourt = async function () {
     if (!confirm('Submit this brief to the Court Docket? This will generate a PDF and post it publicly.')) return;
 
     const element = document.getElementById('render-target');
-    element.classList.add('pdf-export');
-
-    const opt = {
-        margin:      0, // Fixes double margins
-        filename:    'brief.pdf',
-        image:       { type: 'jpeg', quality: 0.98 },
-        html2canvas: { scale: 2, useCORS: true },
-        jsPDF:       { unit: 'in', format: 'letter', orientation: 'portrait' },
-        // THE FIX: Break before every .paper, EXCEPT the very first one!
-        pagebreak:   { mode: 'avoid-all', before: '.paper:not(:first-child)' }
-    };
 
     try {
-        const pdfBlob = await html2pdf().from(element).set(opt).outputPdf('blob');
-        element.classList.remove('pdf-export');
+        const pdfBlob = (await buildBriefPdf()).output('blob');
         
         const { data: { user } } = await supabaseClient.auth.getUser();
 

@@ -13,8 +13,6 @@ let unreadNotifications = 0; // Count of posts with new comments
 let rosterCache = {}; // Store real names mapped to emails
 
 // Name masking state
-let nameMaskingCache = {};
-let lastPollTime = null;
 let pollingInterval = null;
 let globalMaskAll = false; // Required for the global override
 
@@ -35,10 +33,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     await checkUser();
-    await loadTeacherSettings(); 
-    await fetchNameMaskingSettings();
+    await loadNameSettings();
     await loadRoster();
-    pollingInterval = setInterval(checkForNameChanges, 5000); 
+    pollingInterval = setInterval(checkForNameChanges, 20000); 
 
     // --- NEW: CATCH DYNAMIC LINKS FROM CLASSCAST ---
     const urlParams = new URLSearchParams(window.location.search);
@@ -61,29 +58,68 @@ function showFeed() {
     currentOpenPostId = null;
 }
 
-// ================= TEACHER SETTINGS =================
-async function loadTeacherSettings() {
-    const { data } = await sb.from('teacher_settings').select('*').eq('setting_key', 'show_real_names').single();
-    if (data) {
-        showRealNames = data.setting_value;
-    }
+// ================= NAME DISPLAY SETTINGS =================
+// One rule everywhere (posts, post pages, comments):
+//   "Mask ALL names" override ON  -> everyone anonymous
+//   otherwise                     -> each Sub-Spark's own "Real / Anon" switch
+let subNameSettings = {};      // subreddit id -> true (real names) / false (anonymous)
+let nameSettingsSignature = '';
+
+async function loadNameSettings() {
+    try {
+        const [{ data: g }, { data: subs }] = await Promise.all([
+            sb.from('teacher_settings').select('setting_value').eq('setting_key', 'mask_all_names').maybeSingle(),
+            sb.from('subreddits').select('id, show_real_names')
+        ]);
+        globalMaskAll = !!g && (g.setting_value === true || g.setting_value === 'true');
+        subNameSettings = {};
+        (subs || []).forEach(x => { subNameSettings[x.id] = x.show_real_names === true; });
+        const sig = JSON.stringify([globalMaskAll, subNameSettings]);
+        const changed = nameSettingsSignature !== '' && sig !== nameSettingsSignature;
+        nameSettingsSignature = sig;
+        return changed;
+    } catch (e) { console.warn('Name settings unavailable:', e); return false; }
 }
 
-window.toggleRealNames = async function() {
+function namesShownFor(subredditId) {
+    if (globalMaskAll) return false;
+    return subNameSettings[subredditId] === true;
+}
+
+// Teacher-only: flip the global "mask all" override from the feed
+window.toggleMaskAll = async function(maskAll) {
     if (!isTeacher) return;
-    showRealNames = !showRealNames;
-    
-    const { error } = await sb.from('teacher_settings')
-        .update({ setting_value: showRealNames, updated_at: new Date().toISOString(), updated_by: currentUser.id })
-        .eq('setting_key', 'show_real_names');
-    
-    if (error) {
-        console.error('Failed to update setting:', error);
-        showRealNames = !showRealNames; // Revert
-    } else {
-        loadPosts(); // Reload to show/hide names
-    }
+    const { error } = await sb.from('teacher_settings').update({ setting_value: maskAll }).eq('setting_key', 'mask_all_names');
+    if (error) { alert("Couldn't change the name setting: " + error.message); }
+    await loadNameSettings();
+    renderTeacherNameControls();
+    loadSubreddits(); loadPosts();
+    if (currentOpenPostId) loadDetailComments(currentOpenPostId);
 };
+
+// Teacher-only: flip one Sub-Spark between real names and anonymous
+window.toggleSubNames = async function(subId) {
+    if (!isTeacher) return;
+    const next = !(subNameSettings[subId] === true);
+    const { error } = await sb.from('subreddits').update({ show_real_names: next }).eq('id', subId);
+    if (error) { alert("Couldn't change the name setting: " + error.message); return; }
+    await loadNameSettings();
+    loadSubreddits(); loadPosts();
+    if (currentOpenPostId) loadDetailComments(currentOpenPostId);
+};
+
+function renderTeacherNameControls() {
+    const box = document.getElementById('teacherControls');
+    if (!box) return;
+    if (!isTeacher) { box.style.display = 'none'; return; }
+    box.style.display = 'block';
+    box.innerHTML = `
+        <label class="mask-all-toggle" title="Hide every student's name everywhere, ignoring each community's own setting">
+            <input type="checkbox" ${globalMaskAll ? 'checked' : ''} onchange="toggleMaskAll(this.checked)">
+            <span class="mask-track"></span>
+            <span class="mask-label">🎭 Mask all names</span>
+        </label>`;
+}
 
 // ================= VIEW SWITCHING =================
 window.switchToMyPosts = function() {
@@ -303,19 +339,19 @@ function openPostPage(post, authorName, realIdentity) {
     // Fill Data
     document.getElementById('detailSub').textContent = `r/${post.subreddits ? post.subreddits.name : 'Unknown'}`;
     
-    // Use per-subreddit name setting
-    const showReal = getEffectiveNameSetting(post.subreddit_id);
+    const showReal = namesShownFor(post.subreddit_id);
+    window._openPostSubId = post.subreddit_id;
     const isAuthor = currentUser && currentUser.id === post.user_id;
     const email = post.profiles?.email || realIdentity || '';
     
     let displayName;
     if (showReal) {
-        displayName = email.split('@')[0] || 'Unknown';
+        displayName = rosterCache[email] || email.split('@')[0] || 'Unknown';
         if (isAuthor) displayName += ' (you)';
     } else {
         displayName = authorName;
         if (isAuthor) displayName += ' (you)';
-        else if (isTeacher) displayName += ` <span style="color:#ff4500;">(${email})</span>`;
+        else if (isTeacher) displayName += ` <span style="color:#999; font-size:0.75em;">(${email})</span>`;
     }
     
     document.getElementById('detailAuthor').innerHTML = displayName;
@@ -540,9 +576,7 @@ if (!profile || !profile.username) {
         const notificationContainer = document.getElementById('notificationContainer');
         if (notificationContainer) notificationContainer.style.display = 'block';
         
-        // Set checkbox state
-        const toggleCheckbox = document.getElementById('toggleNamesCheckbox');
-        if (toggleCheckbox) toggleCheckbox.checked = showRealNames;
+        renderTeacherNameControls();
 
     } else {
         authSection.innerHTML = `
@@ -768,11 +802,8 @@ async function loadPosts() {
     const feed = document.getElementById('postsFeed');
     feed.innerHTML = '<div style="padding:20px; text-align:center;">Loading...</div>';
     
-    // 1. Fetch Global Name Masking Override
-    try {
-        const { data: gData } = await sb.from('teacher_settings').select('setting_value').eq('setting_key', 'mask_all_names').single();
-        if (gData) globalMaskAll = (gData.setting_value === 'true' || gData.setting_value === true);
-    } catch(e) { console.error("Global setting fetch error:", e); }
+    // 1. Make sure name settings are current
+    await loadNameSettings();
 
     // 2. Fetch Posts (Using * ensures comment_count is pulled correctly!)
     let query = sb.from('posts').select(`*, subreddits(name, show_real_names), profiles(email)`);
@@ -855,14 +886,7 @@ function createPostElement(post) {
     const authorName = getAnonName(post.user_id);
     const authorEmail = post.profiles?.email || '';
     
-    // BULLETPROOF MASKING LOGIC
-    let showReal = false;
-    if (globalMaskAll === true) {
-        showReal = false; // Global Mask ON = Hide All
-    } else {
-        // Global Mask OFF = Check the specific sub-spark's setting
-        showReal = post.subreddits?.show_real_names || false;
-    }
+    const showReal = namesShownFor(post.subreddit_id);
     
     let displayName;
     if (showReal) {
@@ -998,10 +1022,11 @@ function renderComments(comments, container) {
         const isAuthor = currentUser && currentUser.id === c.user_id;
         const authorName = getAnonName(c.user_id);
         
-        // Show real names if toggle is ON (for everyone)
+        // Same name rule as the post this comment belongs to
         let displayName = authorName;
-        if (showRealNames) {
-            displayName = `${c.profiles?.email?.split('@')[0] || 'Unknown'}`;
+        const cEmail = c.profiles?.email || '';
+        if (namesShownFor(window._openPostSubId)) {
+            displayName = rosterCache[cEmail] || cEmail.split('@')[0] || 'Unknown';
             if (isAuthor) displayName += ' (you)';
         } else if (isAuthor) {
             displayName = `${authorName} (you)`;
@@ -1114,7 +1139,11 @@ async function loadSubreddits() {
         li.className = `sub-item ${currentSubFilter === sub.id ? 'active' : ''}`;
         
         let html = `<span onclick="selectSub('${sub.id}')">r/${sub.name}</span>`;
-        if (isTeacher) html += `<span class="delete-sub-x" onclick="deleteSub('${sub.id}', '${sub.name}')">✕</span>`;
+        if (isTeacher) {
+            const real = namesShownFor(sub.id), forcedAnon = globalMaskAll;
+            html += `<span class="sub-names-toggle ${real ? 'is-real' : 'is-anon'}${forcedAnon ? ' is-forced' : ''}" onclick="event.stopPropagation(); toggleSubNames('${sub.id}')" title="${forcedAnon ? 'Mask all names is ON. Turn it off to use this community\'s setting.' : (real ? 'Showing real names. Click to make anonymous.' : 'Anonymous. Click to show real names.')}">${real ? '👤 Real' : '🎭 Anon'}</span>`;
+            html += `<span class="delete-sub-x" onclick="deleteSub('${sub.id}', '${sub.name}')">✕</span>`;
+        }
         
         // Show a little padlock icon in the sidebar if it's locked!
         if (sub.is_locked) html += ` <span style="font-size: 0.8rem; opacity: 0.6;" title="Closed to new posts">🔒</span>`;
@@ -1271,59 +1300,14 @@ function formatTimestamp(timestamp) {
 // NAME MASKING SYSTEM
 // ========================================
 
-async function fetchNameMaskingSettings() {
-    try {
-        const { data, error } = await sb.from('name_masking_status').select('*');
-        if (error) throw error;
-        
-        if (data) {
-            data.forEach(item => {
-                nameMaskingCache[item.subreddit_id] = {
-                    subreddit_setting: item.subreddit_setting,
-                    teacher_global_setting: item.teacher_global_setting,
-                    last_change: item.last_change
-                };
-            });
-        }
-        lastPollTime = new Date();
-    } catch (error) {
-        console.error('Name masking fetch error:', error);
-    }
-}
-
+// Every 20 seconds: if the teacher changed a name setting, refresh what's on screen
 async function checkForNameChanges() {
-    if (!lastPollTime) return;
-    try {
-        const { data, error } = await sb.from('name_masking_status').select('*').gt('last_change', lastPollTime.toISOString());
-        if (error || !data || data.length === 0) return;
-        
-        console.log('🎭 Name settings changed');
-        data.forEach(item => {
-            nameMaskingCache[item.subreddit_id] = {
-                subreddit_setting: item.subreddit_setting,
-                teacher_global_setting: item.teacher_global_setting,
-                last_change: item.last_change
-            };
-        });
-        lastPollTime = new Date();
-        loadPosts();
-    } catch (error) {
-        console.error('Name masking check error:', error);
-    }
-}
-
-function getEffectiveNameSetting(subredditId) {
-    // Override: If the teacher checked the global 'Show Real Names' box, reveal everyone.
-    if (typeof showRealNames !== 'undefined' && showRealNames === true) {
-        return true;
-    }
-
-    const cached = nameMaskingCache[subredditId];
-    if (!cached) return false;
-    if (cached.subreddit_setting !== null && cached.subreddit_setting !== undefined) {
-        return cached.subreddit_setting;
-    }
-    return cached.teacher_global_setting || false;
+    if (document.hidden) return;
+    const changed = await loadNameSettings();
+    if (!changed) return;
+    renderTeacherNameControls();
+    loadSubreddits(); loadPosts();
+    if (currentOpenPostId) loadDetailComments(currentOpenPostId);
 }
 
 document.addEventListener('visibilitychange', () => {
@@ -1331,8 +1315,8 @@ document.addEventListener('visibilitychange', () => {
         if (pollingInterval) { clearInterval(pollingInterval); pollingInterval = null; }
     } else {
         if (!pollingInterval) {
-            fetchNameMaskingSettings();
-            pollingInterval = setInterval(checkForNameChanges, 5000);
+            checkForNameChanges();
+            pollingInterval = setInterval(checkForNameChanges, 20000);
         }
     }
 });

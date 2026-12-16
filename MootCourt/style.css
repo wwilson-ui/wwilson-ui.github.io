@@ -149,14 +149,14 @@ input:focus, textarea:focus, select:focus {
 
 /* ── PAPER / DOCUMENT STYLES ────────────────────────────────────────────────── */
 /*
- * FIX (PDF): .paper uses min-height so content-light pages don't leave blank
- * continuation pages. html2pdf measures actual rendered height.
- * The page-footer is kept in normal flow (not absolutely positioned) so
- * html2pdf correctly places it at the end of each page's content.
+ * Each .paper is exactly one letter-size sheet (8.5x11in, 1in margins).
+ * script.js (paginateBrief) moves overflowing text onto continuation sheets,
+ * so the preview, Direct Print and Download PDF all show the same pages.
  */
 .paper {
     width: 8.5in;
-    min-height: 11in;
+    height: 11in;
+    overflow: hidden;
     background: white;
     padding: 1in !important;
     margin-bottom: 30px;
@@ -167,14 +167,6 @@ input:focus, textarea:focus, select:focus {
     color: black;
     position: relative;
     box-sizing: border-box;
-    /* Each .paper becomes a new PDF page */
-    page-break-before: always;
-    break-before: page;
-}
-
-.paper:first-child {
-    page-break-before: auto;
-    break-before: auto;
 }
 
 /* ── DOCUMENT TYPOGRAPHY ────────────────────────────────────────────────────── */
@@ -214,62 +206,49 @@ hr {
 
 
 
-/* ── PDF EXPORT OVERRIDE ────────────────────────────────────────────────────── */
-/*
- * Make .paper elements exactly 8.5x11in with NO external margins.
- * This guarantees a perfect 1:1 map into the PDF canvas without scaling.
- */
-.pdf-export .paper {
-    margin-bottom: 0 !important;
-    box-shadow: none !important;
-    min-height: 11in !important; /* Lock exact page height */
-    page-break-before: always !important;
-    break-before: page !important;
-}
+/* ── PDF EXPORT ─────────────────────────────────────────────────────────────── */
+/* While a sheet is being captured for the PDF, drop the on-screen shadow. */
+.pdf-export .paper { box-shadow: none !important; }
 
-/* Fixes the blank page 1 issue by preventing a break before the first element */
-.pdf-export .paper:first-child {
-    page-break-before: auto !important;
-    break-before: auto !important;
-}
+/* ── PRINT ──────────────────────────────────────────────────────────────────── */
+@page { size: letter; margin: 0; }
 
-/* ── PRINT MEDIA ────────────────────────────────────────────────────────────── */
 @media print {
-    body, .app-container {
+    html, body, .app-container {
         overflow: visible !important;
         height: auto !important;
+        min-height: 0 !important;
+        display: block !important;
+        background: white !important;
     }
-
-    header, .sidebar, .input-panel {
-        display: none !important;
-    }
-
+    header, .sidebar, .input-panel { display: none !important; }
     .preview-panel {
         padding: 0 !important;
         margin: 0 !important;
-        width: 100% !important;
         overflow: visible !important;
         display: block !important;
         background: white !important;
     }
-
     .paper {
         width: 8.5in !important;
-        min-height: 11in !important;
-        height: auto !important;
+        height: 11in !important;
         margin: 0 !important;
-        padding: 1in !important;
         box-shadow: none !important;
-        page-break-before: always !important;
-        break-before: page !important;
-        page-break-inside: avoid !important;
-        break-inside: avoid !important;
+        break-inside: avoid;
+        page-break-inside: avoid;
+        break-after: page;
+        page-break-after: always;
     }
+    .paper:last-child { break-after: auto; page-break-after: auto; }
+}
 
-    .paper:first-child {
-        page-break-before: auto !important;
-        break-before: auto !important;
-    }
+/* Short laptop screens: tighten the sidebar so Save / Load / Delete stay visible */
+@media (max-height: 700px) {
+    .sidebar { padding: 10px 12px; }
+    .tab-btn { padding: 7px 10px; margin-bottom: 2px; }
+    #auth-status { margin-bottom: 8px !important; }
+    .persistence-zone { gap: 6px; padding-top: 8px; }
+    .action-btn { height: 34px; }
 }
 
 /* ── ADMIN & DOCKET ─────────────────────────────────────────────────────────── */
@@ -322,3 +301,18 @@ hr {
 }
 
 .docket-table tr:nth-child(even) { background: #f8f9fa; }
+
+
+/* ===== PHONES: stack the panels, shrink the paper preview to fit the screen ===== */
+@media screen and (max-width: 760px) {
+    body { height: auto; min-height: 100vh; overflow: auto; }
+    .app-container { flex-direction: column; overflow: visible; }
+    .sidebar { width: auto; min-width: 0; border-right: none; border-bottom: 1px solid var(--border-color); overflow: visible; }
+    .tabs-zone { display: flex; flex-wrap: wrap; gap: 4px; }
+    .tab-btn { width: auto; flex: 1 1 calc(50% - 4px); margin: 0; padding: 8px 10px; }
+    .input-panel { border-right: none; padding: 18px; overflow: visible; }
+    .preview-panel { padding: 16px 0; overflow-x: hidden; overflow-y: visible; }
+    .preview-panel .paper { zoom: 0.42; margin-bottom: 40px; }
+    body > header { padding: 0 12px !important; height: auto !important; min-height: 56px; flex-wrap: wrap; gap: 6px; }
+    body > header > *:first-child { font-size: 1rem !important; }
+}

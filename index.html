@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Mr. Wilson's Class Portal</title>
+    <link rel="icon" type="image/png" href="/favicon/favicon.png">
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600;700&display=swap" rel="stylesheet">
     <style>
         :root {
@@ -237,7 +238,8 @@
     </div>
 
     <footer class="site-footer">
-        <p>&copy; 2024 Mr. Wilson's Class | <a href="https://wwilson-ui.github.io/MootCourt/terms.html" target="_blank">Terms of Service</a></p>
+        <p>&copy; <span id="footerYear">2026</span> Mr. Wilson's Class | <a href="/terms.html" target="_blank">Terms of Service</a></p>
+        <script>document.getElementById('footerYear').textContent = new Date().getFullYear();</script>
     </footer>
 
     <script src="config.js"></script>
