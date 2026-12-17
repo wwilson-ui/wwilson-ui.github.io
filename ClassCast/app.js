@@ -2053,6 +2053,15 @@ async function logProgress(currentSecond, status) {
         student_answers: studentSessionAnswers,
         last_updated: new Date().toISOString() 
     }, { onConflict: 'student_email, assignment_id' });
+    // The database refuses saves once the assignment has closed: tell the student once and stop the audio
+    if (saveErr && /assignment is closed/i.test(saveErr.message || '')) {
+        if (window._closedNoticeFor !== currentAssignmentId) {
+            window._closedNoticeFor = currentAssignmentId;
+            const pl = document.getElementById('audioPlayer'); if (pl) pl.pause();
+            alert("This assignment has closed, so new answers can't be saved. Anything you saved before it closed is still there.");
+        }
+        return;
+    }
     // If the save failed (network blip, maintenance), retry a completion once a few seconds later
     if (saveErr && finalStatus === 'completed') setTimeout(() => logProgress(currentSecond, 'completed'), 4000);
 }
