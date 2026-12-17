@@ -196,6 +196,23 @@ window.scrubAudio = function(e) {
     currentActiveQuestionId = null;  
 };
 
+// Answer keys for multiple choice and true/false live in classcast_answer_keys, which only teachers can read.
+// This puts them back onto the question objects for the teacher screens (editor, previews, copies).
+async function attachAnswerKeys(questions, warnIfMissing = false) {
+    if (!questions || !questions.length) return questions;
+    const ids = questions.filter(q => q.question_type === 'mc' || q.question_type === 'tf').map(q => q.id);
+    if (!ids.length) return questions;
+    const { data, error } = await sb.from('classcast_answer_keys').select('question_id, correct_answer').in('question_id', ids);
+    if (error) {
+        console.warn('Answer keys not loaded:', error.message);
+        if (warnIfMissing) alert("The answer keys for this assignment didn't load, so the correct answers may show as A / True. Reload the page before saving, or saving could overwrite them.");
+        return questions;
+    }
+    const byId = {}; (data || []).forEach(k => { byId[k.question_id] = k.correct_answer; });
+    questions.forEach(q => { if (byId[q.id] !== undefined && byId[q.id] !== null) q.correct_answer = byId[q.id]; });
+    return questions;
+}
+
 // Credit for one answer: 1 = full, 0.5 = partial, 0 = none (older answers only have isCorrect)
 function creditOf(ans) {
     if (!ans) return 0;
@@ -394,6 +411,7 @@ window.editAssignment = async function(id) {
     editingAssignmentId = id;
     const { data: assignData } = await sb.from('classcast_assignments').select('*').eq('id', id).single();
     const { data: qData } = await sb.from('classcast_questions').select('*').eq('assignment_id', id);
+    await attachAnswerKeys(qData, true);
     if(!assignData) return;
 
     document.getElementById('newAssignTitle').value = assignData.title;
@@ -662,6 +680,7 @@ window.copyAssignment = async function(id, toLibrary = false) {
         if (error || !src) throw new Error(error ? error.message : 'Assignment not found');
         const { data: qs, error: qReadErr } = await sb.from('classcast_questions').select('*').eq('assignment_id', id);
         if (qReadErr) throw new Error(qReadErr.message);
+        await attachAnswerKeys(qs);
 
         const copy = { ...src };
         ['id', 'created_at'].forEach(k => delete copy[k]);
@@ -1924,9 +1943,8 @@ function handleAudioTimeUpdate() {
                 if (qType === 'mc' || qType === 'tf') {
                     const checked = document.querySelector('input[name="student_ans"]:checked');
                     if (checked) { 
-                        studentAns = checked.value; valid = true; 
-                        let correctVal = passedQuestion.correct_answer; if (typeof correctVal === 'string') { try { correctVal = JSON.parse(correctVal); } catch(e) {} }
-                        isCorrect = (studentAns === String(correctVal)); 
+                        studentAns = checked.value; valid = true;
+                        isCorrect = null; // the database grades this; students never receive the answer key
                     }
                 } else if (qType === 'match') {
                     const selects = document.querySelectorAll('.student_match_select'); studentAns = []; let allFilled = true; let allCorrect = true;
@@ -2137,6 +2155,7 @@ window.loadAssignmentProgress = async function(isSilentRefresh = false) {
 
     const { data: qData } = await sb.from('classcast_questions').select('*').eq('assignment_id', assignId).order('trigger_second', { ascending: true });
     currentProgressQuestions = qData || [];
+    await attachAnswerKeys(currentProgressQuestions);
 
     const { data: pData } = await sb.from('classcast_progress').select('*').eq('assignment_id', assignId);
     
