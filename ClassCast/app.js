@@ -3477,7 +3477,7 @@ window.openStudentHistory = async function(email) {
 };
 
 
-// ================= AI GRADING (copy to Claude, paste results back, or one click) =================
+// ================= AI GRADING (copy to Claude, paste results back) =================
 // Only answer text goes into the prompt, numbered R1, R2... Names and emails never leave ClassCast.
 
 function hasReleasedFeedback(prog) {
@@ -3622,11 +3622,6 @@ Reply with ONLY a JSON array inside one code block, one object per response, in 
     aiGradeSession = { qIndex, question: q, items, prompt, settings: { strictness, flagCheck } };
 
     showAIModal(`
-        <div style="background:#e8f5e9; border:1px solid #a5d6a7; border-radius:8px; padding:12px; margin-bottom:16px; display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
-            <button class="action-btn" style="background:#1e8e3e; font-size:1rem;" id="aiAutoBtn" onclick="autoGradeWithClaude()">⚡ Grade automatically</button>
-            <span style="font-size:0.85rem; color:#2e4d30;">Sends the ${items.length} answer${items.length === 1 ? '' : 's'} (no names or emails) to Claude and takes you straight to review. Or use the copy-and-paste steps below.</span>
-        </div>
-
         <h3 style="margin:0 0 6px 0;">🤖 Step 1: Copy the prompt into Claude</h3>
         <p style="margin:0 0 10px 0; color:#444; font-size:0.9rem;">${items.length} answer${items.length === 1 ? '' : 's'}, numbered R1–R${items.length}. No names or emails are included.</p>
         <textarea id="aiPromptText" readonly rows="10" style="width:100%; font-family:monospace; font-size:0.8rem; padding:8px;">${escapeHTML(prompt)}</textarea>
@@ -3651,35 +3646,6 @@ window.copyAIPrompt = async function() {
     try { await navigator.clipboard.writeText(ta.value); }
     catch (e) { ta.removeAttribute('readonly'); ta.select(); document.execCommand('copy'); ta.setAttribute('readonly', ''); }
     const b = document.getElementById('aiCopyBtn'); if (b) { b.innerText = '✅ Copied!'; setTimeout(() => b.innerText = '📋 Copy Prompt', 1500); }
-};
-
-// One click: the Supabase Edge Function "classcast-ai-grade" sends the prompt to Claude and returns the reply.
-// See classcast-ai-grade/index.ts for setup. If it isn't set up, copy and paste still works.
-window.autoGradeWithClaude = async function() {
-    const s = aiGradeSession; if (!s || !s.prompt) return;
-    const btn = document.getElementById('aiAutoBtn');
-    const reset = () => { if (btn) { btn.disabled = false; btn.innerText = '⚡ Grade automatically'; } };
-    if (btn) { btn.disabled = true; btn.innerText = `⏳ Grading ${s.items.length} answers...`; }
-    try {
-        const { data, error } = await sb.functions.invoke('classcast-ai-grade', { body: { prompt: s.prompt } });
-        if (error) {
-            let msg = error.message || String(error);
-            try { if (error.context && typeof error.context.json === 'function') { const b = await error.context.json(); if (b && (b.error || b.message)) msg = b.error || b.message; } } catch (e) {}
-            throw new Error(msg);
-        }
-        if (!data || !data.text) throw new Error((data && data.error) || 'Claude sent back an empty reply.');
-        if (data.stop === 'max_tokens') alert('Claude ran out of room before finishing, so some answers may be missing. They will stay ungraded; you can run AI Grade again for just those.');
-        if (!document.getElementById('aiResultText')) return; // the panel was closed while waiting
-        document.getElementById('aiResultText').value = data.text;
-        parseAIResults();
-    } catch (e) {
-        reset();
-        const msg = String(e.message || e);
-        const notSetUp = /not found|404|failed to send|fetch/i.test(msg);
-        alert(notSetUp
-            ? "One-click grading isn't set up yet (the classcast-ai-grade function wasn't found).\n\nUse 📋 Copy Prompt and paste Claude's reply in Step 2 for now."
-            : "Automatic grading didn't work: " + msg + "\n\nYou can still use 📋 Copy Prompt and paste Claude's reply in Step 2.");
-    }
 };
 
 window.parseAIResults = function() {
