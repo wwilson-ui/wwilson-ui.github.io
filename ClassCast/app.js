@@ -2140,7 +2140,8 @@ window.loadAssignmentProgress = async function(isSilentRefresh = false) {
 
     const { data: pData } = await sb.from('classcast_progress').select('*').eq('assignment_id', assignId);
     
-    const { data: assignData } = await sb.from('classcast_assignments').select('target_class').eq('id', assignId).single();
+    const { data: assignData } = await sb.from('classcast_assignments').select('target_class, transcript').eq('id', assignId).single();
+    window.currentAssignTranscript = (assignData && assignData.transcript) || '';
     let targetClassNames = []; try { targetClassNames = JSON.parse(assignData.target_class || '[]'); } catch(e) { targetClassNames = [assignData.target_class]; }
     
     const { data: classRecords } = await sb.from('classcast_classes').select('id, class_name').in('class_name', targetClassNames);
@@ -2167,6 +2168,7 @@ window.loadAssignmentProgress = async function(isSilentRefresh = false) {
     }
 
     currentProgressData = (pData || []).filter(p => validRosterEmails.has(p.student_email));
+    await loadProgressFlags(assignId);
     renderProgressGrid();
 };
 
@@ -2284,10 +2286,12 @@ function renderProgressGrid() {
         let safeEmail = p.student_email || '';
         let displayName = window.currentRosterMap[safeEmail] || safeEmail.split('@')[0] || 'Unknown Student';
         let className = window.currentClassMap[safeEmail] || 'Unknown Class';
+        const flagCount = currentProgressQuestions.filter(q => getFlag(safeEmail, q.id)).length;
 
         bodyHtml += `<tr>
             <td style="position: sticky; left: 0; background: #fff; z-index: 1; border-right: 2px solid #ccc;">
-                <strong>${displayName}</strong>
+                <a href="#" onclick="openStudentHistory('${safeEmail}'); return false;" title="See all of this student's written answers and flags" style="color:inherit; text-decoration:none;"><strong>${displayName}</strong></a>
+                ${flagCount ? `<span style="background:#ffebee; color:#c62828; border-radius:10px; padding:1px 7px; font-size:0.75rem; font-weight:bold; margin-left:4px;" title="${flagCount} flagged answer${flagCount === 1 ? '' : 's'} on this assignment">🚩 ${flagCount}</span>` : ''}
                 <div style="font-size: 0.75rem; color: #888;">${safeEmail}</div>
             </td>
             <td><span style="background: #e3f2fd; color: #0079D3; padding: 2px 8px; border-radius: 12px; font-size: 0.8rem;">${className}</span></td>
@@ -2316,18 +2320,21 @@ function renderProgressGrid() {
                     ansText = Array.isArray(ansData.answer) ? ansData.answer.join(', ') : escapeHTML(ansData.answer);
                 }
                 
+                const flag = getFlag(safeEmail, q.id);
                 let gradingButtons = '';
                 if ((q.question_type || 'open') === 'open') {
-                    gradingButtons = `<div style="margin-top: 8px; display:flex; gap: 5px;">
+                    gradingButtons = `<div style="margin-top: 8px; display:flex; gap: 5px; flex-wrap:wrap;">
                         <button onclick="gradeAnswer('${safeEmail}', ${p.assignment_id}, ${q.id}, true)" style="background:#1e8e3e; color:white; border:none; border-radius:3px; cursor:pointer; font-size:0.75rem; padding:4px 8px;">✅ Correct</button>
                         <button onclick="gradeAnswer('${safeEmail}', ${p.assignment_id}, ${q.id}, 'partial')" style="background:#f9a825; color:#000; border:none; border-radius:3px; cursor:pointer; font-size:0.75rem; padding:4px 8px;">½ Partial</button>
                         <button onclick="gradeAnswer('${safeEmail}', ${p.assignment_id}, ${q.id}, false)" style="background:#c62828; color:white; border:none; border-radius:3px; cursor:pointer; font-size:0.75rem; padding:4px 8px;">❌ Incorrect</button>
+                        <button onclick="toggleFlag('${safeEmail}', ${p.assignment_id}, ${q.id})" title="${flag ? 'Remove the flag' : 'Flag this answer (only you see flags)'}" style="background:${flag ? '#c62828' : '#fff'}; color:${flag ? '#fff' : '#c62828'}; border:1px solid #c62828; border-radius:3px; cursor:pointer; font-size:0.75rem; padding:4px 8px;">🚩</button>
                     </div>`;
                 }
 
-                bodyHtml += `<td style="background-color: ${bgColor}; white-space: normal; word-wrap: break-word;">
+                bodyHtml += `<td style="background-color: ${bgColor}; white-space: normal; word-wrap: break-word;${flag ? ' box-shadow: inset 0 0 0 2px #c62828;' : ''}">
                     <div style="font-size: 0.9rem;">${ansText}</div>
                     ${ansData.feedback ? `<div style="font-size:0.78rem; color:#555; font-style:italic; margin-top:6px;">💬 ${escapeHTML(ansData.feedback)}</div>` : ''}
+                    ${flag ? `<div style="font-size:0.78rem; color:#c62828; font-weight:bold; margin-top:6px;">🚩 ${escapeHTML(flag.reason || 'Flagged')}</div>` : ''}
                     ${gradingButtons}
                 </td>`;
             }
@@ -3372,7 +3379,105 @@ style.textContent = `
 document.head.appendChild(style);
 
 
-// ================= AI GRADING (copy to Claude, paste results back) =================
+// ================= FLAGS (teacher-only) =================
+// Flags live in their own table (classcast_flags) that only teachers can read, so students never see them.
+// Run classcast_flags.sql in Supabase once to create the table.
+
+window.currentFlags = {};
+window.flagsAvailable = true;
+const flagKey = (email, qid) => String(email).toLowerCase() + '|' + qid;
+function getFlag(email, qid) { return (window.currentFlags || {})[flagKey(email, qid)] || null; }
+
+async function loadProgressFlags(assignId) {
+    window.currentFlags = {};
+    const { data, error } = await sb.from('classcast_flags').select('student_email, question_id, reason, source').eq('assignment_id', assignId);
+    if (error) { window.flagsAvailable = false; console.warn('Flags not available (run classcast_flags.sql):', error.message); return; }
+    window.flagsAvailable = true;
+    (data || []).forEach(f => { window.currentFlags[flagKey(f.student_email, f.question_id)] = f; });
+}
+
+async function saveFlag(email, assignId, qid, reason, source) {
+    const row = { assignment_id: assignId, question_id: qid, student_email: email, reason: reason || 'Flagged', source: source || 'teacher', created_by: userPerms.email };
+    const { error } = await sb.from('classcast_flags').upsert(row, { onConflict: 'assignment_id,question_id,student_email' });
+    if (error) throw error;
+    window.currentFlags[flagKey(email, qid)] = row;
+}
+
+async function clearFlag(email, assignId, qid) {
+    const { error } = await sb.from('classcast_flags').delete().eq('assignment_id', assignId).eq('question_id', qid).eq('student_email', email);
+    if (error) throw error;
+    delete window.currentFlags[flagKey(email, qid)];
+}
+
+function flagsSetupAlert() {
+    alert("Flags aren't set up yet. In Supabase, open SQL Editor, paste in classcast_flags.sql, and click Run. Then reload ClassCast.");
+}
+
+window.toggleFlag = async function(email, assignId, qid) {
+    if (!window.flagsAvailable) return flagsSetupAlert();
+    try {
+        const existing = getFlag(email, qid);
+        if (existing) {
+            if (!confirm(`Remove this flag?\n\n🚩 ${existing.reason || 'Flagged'}`)) return;
+            await clearFlag(email, assignId, qid);
+        } else {
+            const reason = prompt('Why are you flagging this answer? (Only you see this.)', 'Possibly not the student\'s own work');
+            if (reason === null) return;
+            await saveFlag(email, assignId, qid, reason.trim() || 'Flagged', 'teacher');
+        }
+        renderProgressGrid();
+    } catch (e) { alert('Flag did not save: ' + (e.message || e)); }
+};
+
+// Every written answer this student has given, across all assignments, with flags highlighted
+window.openStudentHistory = async function(email) {
+    const name = (window.currentRosterMap || {})[email] || email.split('@')[0];
+    showAIModal(`<h3 style="margin-top:0;">📋 ${escapeHTML(name)}</h3><p>Loading written answers...</p>`, true);
+    try {
+        const { data: progress } = await sb.from('classcast_progress').select('assignment_id, student_answers').eq('student_email', email);
+        const ids = [...new Set((progress || []).map(p => p.assignment_id))];
+        if (!ids.length) { showAIModal(`<h3 style="margin-top:0;">📋 ${escapeHTML(name)}</h3><p>No answers yet.</p><div style="text-align:right;"><button class="action-btn" onclick="closeAIModal()">Close</button></div>`, true); return; }
+        const [{ data: assigns }, { data: qs }, flagRes] = await Promise.all([
+            sb.from('classcast_assignments').select('id, title, created_at').in('id', ids),
+            sb.from('classcast_questions').select('id, assignment_id, question_text, question_type, trigger_second').in('assignment_id', ids),
+            sb.from('classcast_flags').select('assignment_id, question_id, reason').eq('student_email', email)
+        ]);
+        const flags = {};
+        ((flagRes && flagRes.data) || []).forEach(f => { flags[f.assignment_id + '|' + f.question_id] = f; });
+
+        let total = 0, flagged = 0;
+        const sections = (assigns || []).sort((a, b) => new Date(b.created_at) - new Date(a.created_at)).map(a => {
+            const p = (progress || []).find(x => x.assignment_id === a.id);
+            let answers = p ? p.student_answers : {};
+            if (typeof answers === 'string') { try { answers = JSON.parse(answers || '{}'); } catch (e) { answers = {}; } }
+            const openQs = (qs || []).filter(q => q.assignment_id === a.id && (q.question_type || 'open') === 'open').sort((x, y) => x.trigger_second - y.trigger_second);
+            const rows = openQs.map(q => {
+                const ans = (answers || {})[q.id];
+                if (!ans || ans.answer === undefined || String(ans.answer).trim() === '') return '';
+                total++;
+                const f = flags[a.id + '|' + q.id];
+                if (f) flagged++;
+                const label = ans.isCorrect === true ? '✅ Full' : ans.isCorrect === 'partial' ? '🟡 Partial' : ans.isCorrect === false ? '❌ None' : '⏳ Not graded';
+                return `<div style="border:1px solid ${f ? '#c62828' : '#e0e0e0'}; background:${f ? '#fff5f5' : '#fff'}; border-radius:8px; padding:10px; margin-bottom:8px;">
+                    <div style="font-size:0.85rem; color:#555; margin-bottom:4px;">${escapeHTML(q.question_text)}</div>
+                    <div style="font-size:0.92rem; margin-bottom:4px;">${escapeHTML(ans.answer)}</div>
+                    <div style="font-size:0.8rem; color:#444;">${label}${f ? ` &nbsp; <b style="color:#c62828;">🚩 ${escapeHTML(f.reason || 'Flagged')}</b>` : ''}</div>
+                </div>`;
+            }).join('');
+            return rows ? `<h4 style="margin:16px 0 6px 0;">${escapeHTML(a.title)} <span style="font-weight:normal; color:#888; font-size:0.8rem;">${new Date(a.created_at).toLocaleDateString()}</span></h4>${rows}` : '';
+        }).join('');
+
+        showAIModal(`<h3 style="margin:0 0 4px 0;">📋 ${escapeHTML(name)}: written answers</h3>
+            <p style="margin:0 0 8px 0; color:#444;">${total} written answer${total === 1 ? '' : 's'}${flagged ? `, <b style="color:#c62828;">🚩 ${flagged} flagged</b>` : ', none flagged'}. Only you can see flags.</p>
+            ${sections || '<p>No written answers yet.</p>'}
+            <div style="text-align:right; margin-top:10px;"><button class="action-btn" onclick="closeAIModal()">Close</button></div>`, true);
+    } catch (e) {
+        showAIModal(`<p>Could not load answers: ${escapeHTML(e.message || e)}</p><div style="text-align:right;"><button class="action-btn" onclick="closeAIModal()">Close</button></div>`);
+    }
+};
+
+
+// ================= AI GRADING (copy to Claude, paste results back, or one click) =================
 // Only answer text goes into the prompt, numbered R1, R2... Names and emails never leave ClassCast.
 
 function hasReleasedFeedback(prog) {
@@ -3435,7 +3540,9 @@ window.openAIGrader = function(qIndex) {
             ${['lenient', 'standard', 'strict'].map(v => `<label style="cursor:pointer;"><input type="radio" name="aiStrict" value="${v}" ${(saved.strictness || 'standard') === v ? 'checked' : ''}> ${v === 'lenient' ? 'Lenient: main idea + real effort' : v === 'standard' ? 'Standard: most key points' : 'Strict: all key points, accurate'}</label>`).join('')}
         </div>
 
-        <label style="cursor:pointer; display:block; margin-bottom:14px;"><input type="checkbox" id="aiOnlyUngraded" checked> Only answers that haven't been graded yet</label>
+        <label style="cursor:pointer; display:block; margin-bottom:6px;"><input type="checkbox" id="aiOnlyUngraded" checked> Only answers that haven't been graded yet</label>
+        <label style="cursor:pointer; display:block; margin-bottom:6px;${window.currentAssignTranscript ? '' : ' color:#999;'}"><input type="checkbox" id="aiUseTranscript" ${window.currentAssignTranscript && saved.useTranscript !== false ? 'checked' : ''} ${window.currentAssignTranscript ? '' : 'disabled'}> Include the transcript so Claude can check facts against the episode${window.currentAssignTranscript ? '' : ' (this assignment has no transcript)'}</label>
+        <label style="cursor:pointer; display:block; margin-bottom:14px;"><input type="checkbox" id="aiFlagCheck" ${saved.flagCheck !== false ? 'checked' : ''}> 🚩 Flag answers that may not be the student's own work (only you see flags)</label>
 
         <div style="display:flex; gap:10px; justify-content:flex-end;">
             <button class="danger-btn" onclick="closeAIModal()">Cancel</button>
@@ -3460,8 +3567,10 @@ window.buildAIPrompt = function(qIndex) {
     const sample = document.getElementById('aiSample').value.trim();
     const strictness = (document.querySelector('input[name="aiStrict"]:checked') || {}).value || 'standard';
     const onlyUngraded = document.getElementById('aiOnlyUngraded').checked;
+    const useTranscript = !!(document.getElementById('aiUseTranscript') || {}).checked && !!window.currentAssignTranscript;
+    const flagCheck = !!(document.getElementById('aiFlagCheck') || {}).checked;
     if (!keyPoints && !sample) return alert('Add key points, a sample answer, or both so Claude knows what to look for.');
-    try { localStorage.setItem('aiRubric_' + q.id, JSON.stringify({ keyPoints, sample, strictness })); } catch (e) {}
+    try { localStorage.setItem('aiRubric_' + q.id, JSON.stringify({ keyPoints, sample, strictness, useTranscript, flagCheck })); } catch (e) {}
 
     const items = [];
     currentProgressData.forEach(p => {
@@ -3483,29 +3592,41 @@ window.buildAIPrompt = function(qIndex) {
         strict: 'STRICT. Full credit only if the response covers all key points accurately and clearly. Partial credit if it covers at least one key point accurately. No credit otherwise.'
     }[strictness];
 
+    const transcriptBlock = useTranscript
+        ? `SOURCE TRANSCRIPT (what the students listened to; use it to check facts):\n<<<\n${String(window.currentAssignTranscript).trim()}\n>>>\n\n`
+        : '';
+    const flagBlock = flagCheck
+        ? `\n\nFLAGS: Separately from credit, add "flag": "short reason, under 15 words" ONLY when a response shows signs it may not be the student's own work: vocabulary, structure or polish far beyond a typical 8th grader; facts, numbers or details that are not in ${useTranscript ? 'the transcript' : 'the source the class used'}; or long passages copied word-for-word from ${useTranscript ? 'the transcript' : 'the source'} instead of the student's own words. Do not flag an answer just because it is strong, and never let a flag change the credit. Leave "flag" out when there is no concern.`
+        : '';
+
     const prompt = `You are helping an 8th grade Civics teacher grade short open-ended answers. Grade each student response independently.
 
 QUESTION:
 ${q.question_text}
 
-${keyPoints ? `KEY POINTS THE TEACHER IS LOOKING FOR:\n${keyPoints}\n\n` : ''}${sample ? `SAMPLE FULL-CREDIT ANSWER:\n${sample}\n\n` : ''}GRADING STANDARD: ${strictText}
+${keyPoints ? `KEY POINTS THE TEACHER IS LOOKING FOR:\n${keyPoints}\n\n` : ''}${sample ? `SAMPLE FULL-CREDIT ANSWER:\n${sample}\n\n` : ''}${transcriptBlock}GRADING STANDARD: ${strictText}
 
 Ignore spelling, grammar and capitalization unless they make the meaning unclear. Judge the ideas, not the writing style.
 
-FEEDBACK: For each response write one short sentence (under 25 words) addressed to the student ("You..."), at an 8th grade reading level. Be encouraging and specific: name what they got right or the key idea they missed.
+FEEDBACK: For each response write one short sentence (under 25 words) addressed to the student ("You..."), at an 8th grade reading level. Be encouraging and specific: name what they got right or the key idea they missed. Students see this feedback, so never mention a flag or suspected cheating in it.${flagBlock}
 
 STUDENT RESPONSES:
 ${items.map(it => `R${it.n}: ${scrubForAI(it.answer, it.name, it.email).replace(/\s+/g, ' ').trim()}`).join('\n')}
 
 Reply with ONLY a JSON array inside one code block, one object per response, in order, nothing else:
 \`\`\`json
-[{"r": 1, "credit": "full", "feedback": "..."}]
+[{"r": 1, "credit": "full", "feedback": "..."}${flagCheck ? `, {"r": 2, "credit": "partial", "feedback": "...", "flag": "..."}` : ''}]
 \`\`\`
 "credit" must be exactly "full", "partial", or "none".`;
 
-    aiGradeSession = { qIndex, question: q, items, settings: { strictness } };
+    aiGradeSession = { qIndex, question: q, items, prompt, settings: { strictness, flagCheck } };
 
     showAIModal(`
+        <div style="background:#e8f5e9; border:1px solid #a5d6a7; border-radius:8px; padding:12px; margin-bottom:16px; display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
+            <button class="action-btn" style="background:#1e8e3e; font-size:1rem;" id="aiAutoBtn" onclick="autoGradeWithClaude()">⚡ Grade automatically</button>
+            <span style="font-size:0.85rem; color:#2e4d30;">Sends the ${items.length} answer${items.length === 1 ? '' : 's'} (no names or emails) to Claude and takes you straight to review. Or use the copy-and-paste steps below.</span>
+        </div>
+
         <h3 style="margin:0 0 6px 0;">🤖 Step 1: Copy the prompt into Claude</h3>
         <p style="margin:0 0 10px 0; color:#444; font-size:0.9rem;">${items.length} answer${items.length === 1 ? '' : 's'}, numbered R1–R${items.length}. No names or emails are included.</p>
         <textarea id="aiPromptText" readonly rows="10" style="width:100%; font-family:monospace; font-size:0.8rem; padding:8px;">${escapeHTML(prompt)}</textarea>
@@ -3532,12 +3653,45 @@ window.copyAIPrompt = async function() {
     const b = document.getElementById('aiCopyBtn'); if (b) { b.innerText = '✅ Copied!'; setTimeout(() => b.innerText = '📋 Copy Prompt', 1500); }
 };
 
+// One click: the Supabase Edge Function "classcast-ai-grade" sends the prompt to Claude and returns the reply.
+// See classcast-ai-grade/index.ts for setup. If it isn't set up, copy and paste still works.
+window.autoGradeWithClaude = async function() {
+    const s = aiGradeSession; if (!s || !s.prompt) return;
+    const btn = document.getElementById('aiAutoBtn');
+    const reset = () => { if (btn) { btn.disabled = false; btn.innerText = '⚡ Grade automatically'; } };
+    if (btn) { btn.disabled = true; btn.innerText = `⏳ Grading ${s.items.length} answers...`; }
+    try {
+        const { data, error } = await sb.functions.invoke('classcast-ai-grade', { body: { prompt: s.prompt } });
+        if (error) {
+            let msg = error.message || String(error);
+            try { if (error.context && typeof error.context.json === 'function') { const b = await error.context.json(); if (b && (b.error || b.message)) msg = b.error || b.message; } } catch (e) {}
+            throw new Error(msg);
+        }
+        if (!data || !data.text) throw new Error((data && data.error) || 'Claude sent back an empty reply.');
+        if (data.stop === 'max_tokens') alert('Claude ran out of room before finishing, so some answers may be missing. They will stay ungraded; you can run AI Grade again for just those.');
+        if (!document.getElementById('aiResultText')) return; // the panel was closed while waiting
+        document.getElementById('aiResultText').value = data.text;
+        parseAIResults();
+    } catch (e) {
+        reset();
+        const msg = String(e.message || e);
+        const notSetUp = /not found|404|failed to send|fetch/i.test(msg);
+        alert(notSetUp
+            ? "One-click grading isn't set up yet (the classcast-ai-grade function wasn't found).\n\nUse 📋 Copy Prompt and paste Claude's reply in Step 2 for now."
+            : "Automatic grading didn't work: " + msg + "\n\nYou can still use 📋 Copy Prompt and paste Claude's reply in Step 2.");
+    }
+};
+
 window.parseAIResults = function() {
     if (!aiGradeSession) return;
     const raw = document.getElementById('aiResultText').value;
     let arr = null;
-    const start = raw.indexOf('['), end = raw.lastIndexOf(']');
-    if (start !== -1 && end > start) { try { arr = JSON.parse(raw.slice(start, end + 1)); } catch (e) {} }
+    const block = raw.match(/```(?:json)?\s*([\s\S]*?)```/);
+    if (block) { try { arr = JSON.parse(block[1].trim()); } catch (e) {} }
+    if (!Array.isArray(arr)) {
+        const start = raw.indexOf('['), end = raw.lastIndexOf(']');
+        if (start !== -1 && end > start) { try { arr = JSON.parse(raw.slice(start, end + 1)); } catch (e) {} }
+    }
     if (!Array.isArray(arr)) return alert("Couldn't find the results in what you pasted. Make sure you copied Claude's whole reply, including the part in [ square brackets ].");
 
     const byN = {};
@@ -3549,10 +3703,17 @@ window.parseAIResults = function() {
         const c = String(o.credit || '').toLowerCase();
         const credit = c.startsWith('full') ? 'full' : c.startsWith('part') ? 'partial' : c.startsWith('no') || c === '0' ? 'none' : '';
         it.suggested = credit; it.feedback = String(o.feedback || '');
+        const existingFlag = getFlag(it.email, aiGradeSession.question.id);
+        it.hadFlag = !!existingFlag;
+        it.flag = o.flag ? String(o.flag).trim() : (existingFlag ? (existingFlag.reason || 'Flagged') : '');
         const nm = it.name || it.email.split('@')[0];
-        return `<tr data-n="${it.n}">
-            <td style="padding:6px; vertical-align:top; white-space:nowrap;"><b>${escapeHTML(nm)}</b></td>
+        return `<tr data-n="${it.n}" style="${it.flag ? 'background:#fff5f5;' : ''}">
+            <td style="padding:6px; vertical-align:top; white-space:nowrap;"><b>${escapeHTML(nm)}</b><div style="font-size:0.7rem; color:#999;">R${it.n}</div></td>
             <td style="padding:6px; vertical-align:top; font-size:0.85rem; max-width:320px;">${escapeHTML(it.answer)}</td>
+            <td style="padding:6px; vertical-align:top; min-width:150px;">
+                <label style="cursor:pointer; font-size:0.85rem; white-space:nowrap;"><input type="checkbox" class="ai-flag" ${it.flag ? 'checked' : ''} onchange="this.closest('tr').style.background = this.checked ? '#fff5f5' : ''"> 🚩 Flag</label>
+                <input type="text" class="ai-flag-reason" value="${escapeHTML(it.flag)}" placeholder="Reason (only you see this)" style="width:100%; font-size:0.75rem; margin-top:4px; padding:3px;">
+            </td>
             <td style="padding:6px; vertical-align:top;">
                 <select class="ai-credit" style="padding:4px;">
                     <option value="" ${credit === '' ? 'selected' : ''}>— skip —</option>
@@ -3567,14 +3728,16 @@ window.parseAIResults = function() {
 
     const counts = { full: 0, partial: 0, none: 0 };
     aiGradeSession.items.forEach(it => { if (counts[it.suggested] !== undefined) counts[it.suggested]++; });
+    const flaggedCount = aiGradeSession.items.filter(it => it.flag).length;
 
     showAIModal(`
         <h3 style="margin:0 0 6px 0;">🤖 Step 3: Review and approve</h3>
-        <p style="margin:0 0 10px 0; font-size:0.9rem; color:#444;">Claude suggested <b>${counts.full}</b> full, <b>${counts.partial}</b> partial, <b>${counts.none}</b> none. Change anything you disagree with. Nothing is saved until you click Approve. Students see the feedback after you approve.</p>
+        <p style="margin:0 0 10px 0; font-size:0.9rem; color:#444;">Claude suggested <b>${counts.full}</b> full, <b>${counts.partial}</b> partial, <b>${counts.none}</b> none${flaggedCount ? `, and <b style="color:#c62828;">🚩 ${flaggedCount} flagged</b>` : ''}. Change anything you disagree with. Nothing is saved until you click Approve. Students see the feedback after you approve. Flags are only for you.</p>
         ${missing.length ? `<p style="color:#c62828; font-size:0.85rem;">⚠️ No result for ${missing.join(', ')}. Those are set to "skip" and stay ungraded.</p>` : ''}
+        ${flaggedCount && !window.flagsAvailable ? `<p style="color:#c62828; font-size:0.85rem;">⚠️ Flags can't be saved until you run classcast_flags.sql in Supabase. Grades will still save.</p>` : ''}
         <div style="overflow:auto; max-height:60vh; border:1px solid #ddd; border-radius:6px;">
             <table style="width:100%; border-collapse:collapse;">
-                <thead><tr style="background:#f5f5f5; position:sticky; top:0;"><th style="padding:6px; text-align:left;">Student</th><th style="padding:6px; text-align:left;">Answer</th><th style="padding:6px; text-align:left;">Credit</th><th style="padding:6px; text-align:left;">Feedback (students see this)</th></tr></thead>
+                <thead><tr style="background:#f5f5f5; position:sticky; top:0;"><th style="padding:6px; text-align:left;">Student</th><th style="padding:6px; text-align:left;">Answer</th><th style="padding:6px; text-align:left;">🚩 Flag (only you)</th><th style="padding:6px; text-align:left;">Credit</th><th style="padding:6px; text-align:left;">Feedback (students see this)</th></tr></thead>
                 <tbody id="aiReviewBody">${rows}</tbody>
             </table>
         </div>
@@ -3598,14 +3761,33 @@ window.approveAIGrades = async function() {
     const s = aiGradeSession; if (!s) return;
     const btn = document.getElementById('aiApproveBtn'); btn.disabled = true; btn.innerText = 'Saving...';
     const decisions = [];
+    const flagChanges = [];
     document.querySelectorAll('#aiReviewBody tr').forEach(tr => {
         const n = parseInt(tr.dataset.n);
         const credit = tr.querySelector('.ai-credit').value;
         const feedback = tr.querySelector('.ai-fb').value.trim();
+        const flagOn = tr.querySelector('.ai-flag')?.checked;
+        const flagReason = (tr.querySelector('.ai-flag-reason')?.value || '').trim();
         const it = s.items.find(x => x.n === n);
-        if (it && credit) decisions.push({ it, credit, feedback });
+        if (!it) return;
+        if (credit) decisions.push({ it, credit, feedback });
+        if (flagOn) flagChanges.push({ it, on: true, reason: flagReason || 'Flagged during AI grading' });
+        else if (it.hadFlag) flagChanges.push({ it, on: false });
     });
-    if (!decisions.length) { btn.disabled = false; btn.innerText = '✔ Approve & Save'; return alert('Nothing to save. Every row is set to skip.'); }
+    if (!decisions.length && !flagChanges.length) { btn.disabled = false; btn.innerText = '✔ Approve & Save'; return alert('Nothing to save. Every row is set to skip.'); }
+
+    // Flags first (teacher-only table)
+    let flagsSaved = 0; const flagFailed = [];
+    if (flagChanges.length && window.flagsAvailable) {
+        for (const f of flagChanges) {
+            try {
+                if (f.on) await saveFlag(f.it.email, f.it.assignId, s.question.id, f.reason, 'ai');
+                else await clearFlag(f.it.email, f.it.assignId, s.question.id);
+                flagsSaved++;
+            } catch (e) { flagFailed.push(f.it.name || f.it.email); }
+        }
+    }
+    const flagsSkipped = flagChanges.length && !window.flagsAvailable;
 
     let saved = 0; const failed = [];
     for (const d of decisions) {
@@ -3629,7 +3811,11 @@ window.approveAIGrades = async function() {
     closeAIModal();
     aiGradeSession = null;
     renderProgressGrid();
-    alert(`Saved ${saved} grade${saved === 1 ? '' : 's'}.` + (failed.length ? `\n\nCould not save: ${failed.join(', ')}` : ''));
+    alert(`Saved ${saved} grade${saved === 1 ? '' : 's'}.`
+        + (failed.length ? `\n\nCould not save: ${failed.join(', ')}` : '')
+        + (flagsSaved ? `\n🚩 Updated ${flagsSaved} flag${flagsSaved === 1 ? '' : 's'}. Click a student's name to see all their written answers.` : '')
+        + (flagFailed.length ? `\n\nFlags did not save for: ${flagFailed.join(', ')}` : '')
+        + (flagsSkipped ? `\n\n⚠️ Flags were not saved because the flags table isn't set up. Run classcast_flags.sql in Supabase.` : ''));
 };
 
 
